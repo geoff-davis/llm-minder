@@ -170,6 +170,9 @@ Read the named file before changing any of these.
   when coverage grows; never lower it to pass.
 - Every checkout has a 2-minute step timeout, a low-speed abort and one retry step, and each job's timeout leaves
   4 minutes for those two attempts on top of its own work. Keep that pattern in new jobs.
+- `crash-sweep.yml` runs the `slow` crash-injection sweep (`tests/test_crash_recovery.py`) on Linux and macOS,
+  Python 3.11 and 3.15: daily, on demand (optional `CRASH_SEED`), and on PRs touching the stores, the processor's
+  publication order or the harness. It is not a required check. A failure prints the seed to reproduce it.
 - `docs.yml` deploys the MkDocs site to GitHub Pages on push to `main`.
 - `publish.yml` is tag-triggered: version check, `make package-check`, PyPI upload. It does not create the GitHub
   release; `/release-tag` does, after PyPI confirms.
