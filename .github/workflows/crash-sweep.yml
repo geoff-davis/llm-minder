@@ -1,0 +1,85 @@
+# The slow crash-injection sweep (#328): every kill point, seeded random tears and the timed
+# external SIGKILL, on Linux and macOS. The default test run covers only the six fixed points, so
+# this runs daily, on demand, and on pull requests that touch the stores or the harness.
+# A failure prints `reproduce: ... CRASH_SEED=<n>`; rerun with that seed to reproduce it.
+name: Crash Sweep
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: CRASH_SEED to reproduce a run (blank for a fresh seed)
+        required: false
+        default: ""
+  pull_request:
+    branches: [ main ]
+    paths:
+      - "src/llm_minder/artifacts.py"
+      - "src/llm_minder/sqlite_artifacts.py"
+      - "src/llm_minder/_internal/artifact*.py"
+      - "src/llm_minder/_internal/store_reader.py"
+      # The checkpoint-then-publish order lives in the processor.
+      - "src/llm_minder/base.py"
+      - "src/llm_minder/parallel.py"
+      - "tests/_crash_points.py"
+      - "tests/_crash_child.py"
+      - "tests/test_crash_recovery.py"
+      - ".github/workflows/crash-sweep.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sweep:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.15"]
+    steps:
+    - name: Check out repository
+      id: checkout
+      uses: actions/checkout@v7.0.1
+      # A transfer below 1 byte/s for 60 s aborts, so checkout's own fetch
+      # retries can run instead of hanging; the step cap bounds the rest, and two
+      # 2-minute attempts leave the job's own budget for its work.
+      timeout-minutes: 2
+      continue-on-error: true
+      env:
+        GIT_HTTP_LOW_SPEED_LIMIT: "1"
+        GIT_HTTP_LOW_SPEED_TIME: "60"
+
+    # One fresh attempt if the first checkout failed or timed out.
+    - name: Retry checkout
+      if: steps.checkout.outcome != 'success'
+      uses: actions/checkout@v7.0.1
+      timeout-minutes: 2
+      env:
+        GIT_HTTP_LOW_SPEED_LIMIT: "1"
+        GIT_HTTP_LOW_SPEED_TIME: "60"
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v10.3.3
+      with:
+        enable-cache: true
+
+    - name: Set up Python
+      run: uv python install ${{ matrix.python-version }}
+
+    - name: Install dependencies
+      run: uv sync --python ${{ matrix.python-version }}
+
+    # `-m slow` replaces the configured marker expression, selecting only the sweep. The seed goes
+    # through the environment, never into the script text.
+    - name: Run the crash sweep
+      env:
+        CRASH_SEED: ${{ inputs.seed }}
+      run: uv run pytest tests/test_crash_recovery.py -m slow --tb=short -q
