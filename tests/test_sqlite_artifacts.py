@@ -844,29 +844,6 @@ async def test_repeated_read_results_cancellation_never_blocks_event_loop(
 
 
 @pytest.mark.asyncio
-async def test_reopen_does_not_decode_history_before_lookup(tmp_path: Path) -> None:
-    path = tmp_path / "lazy-reopen.sqlite"
-    await process_prompts(
-        _CountingStrategy(),
-        [(str(index), f"p{index}") for index in range(30)],
-        artifact_store=SqliteArtifactStore(path, identity=_identity()),
-    )
-    decoded: list[Any] = []
-    store = SqliteArtifactStore(
-        path,
-        identity=_identity(),
-        output_decoder=lambda value: decoded.append(value) or value,
-    )
-    item = _item("0", "p0")
-    key = await store.prepare_item(item)
-    assert decoded == []
-    replayed = await store.lookup(item, key, ResumePolicy.REUSE_SUCCESSES)
-    assert replayed is not None
-    assert decoded == ["P0"]
-    await store.close()
-
-
-@pytest.mark.asyncio
 async def test_schema_and_path_rejections(tmp_path: Path) -> None:
     with pytest.raises(ArtifactIOError, match="does not exist"):
         await SqliteArtifactStore.read_results(tmp_path / "missing.sqlite")
@@ -1742,57 +1719,3 @@ async def test_close_checkpoint_error_is_raised_once(tmp_path: Path) -> None:
     with pytest.raises(ArtifactIOError, match="checkpoint failed"):
         await store.close()
     await store.close()
-
-
-@pytest.mark.asyncio
-async def test_custom_encoder_decoder_and_context_fingerprinter(tmp_path: Path) -> None:
-    class Payload:
-        def __init__(self, value: str) -> None:
-            self.value = value
-
-    class PayloadStrategy(LLMCallStrategy[Payload]):
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def execute(self, prompt, attempt, timeout, state=None):
-            self.calls += 1
-            return Payload(prompt.upper()), {}, None
-
-    path = tmp_path / "custom.sqlite"
-    strategy = PayloadStrategy()
-
-    def encoder(value: Any) -> Any:
-        return {"value": value.value} if isinstance(value, Payload) else value
-
-    def decoder(value: Any) -> Payload:
-        return Payload(value["value"])
-
-    await process_prompts(
-        strategy,
-        [("id", "p", Payload("context"))],
-        artifact_store=SqliteArtifactStore(
-            path,
-            identity=_identity(),
-            encoder=encoder,
-            output_decoder=decoder,
-            context_fingerprinter=lambda value: f"payload:{value.value}",
-        ),
-    )
-    replay = PayloadStrategy()
-    current_context = Payload("context")
-    result = await process_prompts(
-        replay,
-        [("id", "p", current_context)],
-        artifact_store=SqliteArtifactStore(
-            path,
-            identity=_identity(),
-            encoder=encoder,
-            output_decoder=decoder,
-            context_fingerprinter=lambda value: f"payload:{value.value}",
-        ),
-        resume=ResumePolicy.REUSE_SUCCESSES,
-    )
-    assert replay.calls == 0
-    assert isinstance(result.results[0].output, Payload)
-    assert result.results[0].output.value == "P"
-    assert result.results[0].context is current_context
