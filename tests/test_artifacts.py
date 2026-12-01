@@ -768,22 +768,8 @@ async def test_context_free_legacy_replay_uses_custom_v020_fingerprinter(
     )
     assert replay.calls == []
     assert result.results[0].replayed_from_artifact
-
-    def nonnull_only_fingerprinter(value: Any) -> str:
-        return f"custom:{value.name}"
-
-    nullable_path = tmp_path / "nullable-custom-context.jsonl"
-    result = await process_prompts(
-        _CountingStrategy(),
-        [("id", "prompt")],
-        artifact_store=JsonlArtifactStore(
-            nullable_path,
-            identity=_identity(),
-            context_fingerprinter=nonnull_only_fingerprinter,
-        ),
-    )
-    assert result.results[0].success
-    assert _records(nullable_path)[1]["context_fingerprint"] is None
+    # The v0.21 nullable representation with a non-null-only fingerprinter is in the store
+    # contract suite (test_nonnull_only_context_fingerprinter_handles_absent_context).
 
 
 @pytest.mark.parametrize("complete", [False, True])
