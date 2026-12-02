@@ -9,6 +9,7 @@ or a transactional backend.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -1122,9 +1123,16 @@ class JsonlArtifactStore:
             self._raise_detached_io_error()
 
     def _close_sync(self, handle: TextIO) -> None:
-        handle.flush()
-        if self.fsync:
-            os.fsync(handle.fileno())
+        try:
+            handle.flush()
+            if self.fsync:
+                os.fsync(handle.fileno())
+        except BaseException:
+            # close() has already detached the handle and does not retry, so close the
+            # descriptor here (#403). The flush or fsync error is the one reported.
+            with contextlib.suppress(OSError):
+                handle.close()
+            raise
         handle.close()
 
     @classmethod
