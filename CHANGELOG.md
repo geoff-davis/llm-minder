@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   short, so later observers never received the event. The emit now runs under the
   cleanup contract: a first cancellation waits for it to finish and is then re-raised,
   and a second one abandons it ([#384]).
+- `JsonlArtifactStore.close()` left the file descriptor open until garbage collection when
+  the final flush or fsync failed. It now closes the file before reporting the error
+  ([#403]).
 
 [#318]: https://github.com/geoff-davis/llm-minder/issues/318
 [#314]: https://github.com/geoff-davis/llm-minder/issues/314
@@ -91,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#331]: https://github.com/geoff-davis/llm-minder/issues/331
 [#379]: https://github.com/geoff-davis/llm-minder/issues/379
 [#384]: https://github.com/geoff-davis/llm-minder/issues/384
+[#403]: https://github.com/geoff-davis/llm-minder/issues/403
 
 ## [1.1.0] - 2026-11-15
 

@@ -1459,27 +1459,33 @@ async def test_close_error_is_raised_once_and_a_later_close_returns_none(
 ) -> None:
     # G13, second half (audit row 44).
     path = tmp_path / f"close-error{suffix}"
-    store = store_type(path, identity=_identity())
-    failure: Exception = (
-        OSError("injected close failure")
-        if store_type is JsonlArtifactStore
-        else sqlite3.OperationalError("injected close failure")
-    )
-    _install_close_point(monkeypatch, store, raise_once(failure))
+    if store_type is JsonlArtifactStore:
+        store = store_type(path, identity=_identity(), fsync=True)
+    else:
+        store = store_type(path, identity=_identity())
+        failure = sqlite3.OperationalError("injected close failure")
+        _install_close_point(monkeypatch, store, raise_once(failure))
     item = LLMWorkItem(item_id="id", strategy=_CountingStrategy(), prompt="p")
     key = await store.prepare_item(item)
     await store.append(item, key, WorkItemResult(item_id="id", success=True, output="P"))
     handle = getattr(store, "_handle", None)
-    try:
-        with pytest.raises(ArtifactIOError, match="injected close failure"):
-            await store.close()
-        assert await store.close() is None
-        assert await store.close() is None
-    finally:
-        # JSONL: the failure is injected before _close_sync closes the handle, which close()
-        # has already detached and does not retry.
-        if handle is not None:
-            handle.close()
+    if handle is not None:
+        # JSONL: fail the real close step's fsync, after append's own fsync. The handle must
+        # still be closed, since close() has already detached it and does not retry (#403).
+        real_fsync = os.fsync
+        fail = raise_once(OSError("injected close failure"))
+
+        def fsync_failing_once(fd: int) -> None:
+            fail()
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", fsync_failing_once)
+    with pytest.raises(ArtifactIOError, match="injected close failure"):
+        await store.close()
+    if handle is not None:
+        assert handle.closed
+    assert await store.close() is None
+    assert await store.close() is None
     assert [r.item_id for r in (await _read(store_type, path)).results] == ["id"]
 
 
