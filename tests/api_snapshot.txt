@@ -552,7 +552,7 @@ class ProcessorConfig
     field post_processor_timeout: float (kw_only) = 90.0
     field concurrent_post_processing: bool (kw_only) = False
     field retry: RetryConfig (kw_only) = <factory: RetryConfig(max_attempts=3, initial_wait=1.0, max_wait=60.0, exponential_base=2.0, jitter=True, max_rate_limit_retries=20)>
-    field rate_limit: RateLimitConfig (kw_only) = <factory: RateLimitConfig(cooldown_seconds=300.0, slow_start_items=50, slow_start_initial_delay=2.0, slow_start_final_delay=0.1, backoff_multiplier=1.5, max_cooldown_seconds=600.0)>
+    field rate_limit: RateLimitConfig (kw_only) = <factory: RateLimitConfig(cooldown_seconds=300.0, slow_start_items=50, slow_start_initial_delay=2.0, slow_start_final_delay=0.1, backoff_multiplier=1.5, max_cooldown_seconds=600.0, honor_server_retry_delay=False, min_cooldown_seconds=1.0)>
     field max_requests_per_minute: float | None (kw_only) = None
     field progress_interval: int (kw_only) = 10
     field progress_callback_timeout: float | None (kw_only) = 5.0
@@ -599,7 +599,9 @@ class RateLimitConfig
     field slow_start_final_delay: float (kw_only) = 0.1
     field backoff_multiplier: float (kw_only) = 1.5
     field max_cooldown_seconds: float (kw_only) = 600.0
-    __init__(self, *, cooldown_seconds: float = 300.0, slow_start_items: int = 50, slow_start_initial_delay: float = 2.0, slow_start_final_delay: float = 0.1, backoff_multiplier: float = 1.5, max_cooldown_seconds: float = 600.0) -> None
+    field honor_server_retry_delay: bool (kw_only) = False
+    field min_cooldown_seconds: float (kw_only) = 1.0
+    __init__(self, *, cooldown_seconds: float = 300.0, slow_start_items: int = 50, slow_start_initial_delay: float = 2.0, slow_start_final_delay: float = 0.1, backoff_multiplier: float = 1.5, max_cooldown_seconds: float = 600.0, honor_server_retry_delay: bool = False, min_cooldown_seconds: float = 1.0) -> None
     def validate(self) -> None
 class RateLimitRetriesExceeded(LLMMinderError)
     __init__(self, message: str, *, item_id: str | None = None, rate_limit_retries: int | None = None)
@@ -741,7 +743,7 @@ event BATCH_ABORTED: {kind, reason, error_category, triggering_item_id, abort_mo
 event BATCH_COMPLETED: {processed, succeeded, failed, total, total_tokens, cached_input_tokens, total_admission_wait_seconds, max_admission_wait_seconds, total_quota_wait_seconds, max_quota_wait_seconds, quota_wait_p50/p95/p99_seconds, estimated_input_tokens, estimated_output_tokens, reserved_tokens, reported_reconciliation_tokens, refunded_tokens, underestimated_tokens, unknown_usage_attempts, known_zero_usage_attempts, token_estimation_failures, quota_scope_count, admission_wait_p50/p95/p99_seconds, execution_p50/p95/p99_seconds, structured_output_recoveries, structured_output_retries_avoided, structured_output_recovery_reasons, input_queue_high_water_mark, result_queue_high_water_mark, cache_groups, cache_groups_overflow, duration}
 event BATCH_STARTED: {total, max_workers, start_time}
 event COOLDOWN_ENDED: {duration, error?}
-event COOLDOWN_STARTED: {worker_id, duration, consecutive, quota_scope_id?, strategy_type?}
+event COOLDOWN_STARTED: {worker_id, duration, consecutive, cooldown_source, quota_scope_id?, strategy_type?}
 event ITEM_ADMITTED: {item_id, worker_id, attempt, wait_seconds, capacity, startup_ramp_wait_seconds}
 event ITEM_COMPLETED: {item_id, duration, tokens, admission_wait_seconds, structured_output_recovered, structured_output_recovery_reason, structured_output_retries_avoided}
 event ITEM_DEADLINE_EXCEEDED: {item_id}

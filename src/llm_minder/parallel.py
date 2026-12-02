@@ -33,7 +33,7 @@ from ._internal.guardrails import (
 from ._internal.input_validation import processor_keyword_hints, suggest_keyword_errors
 from ._internal.item_executor import ItemExecutor, _detach_traceback
 from ._internal.messages import require_messages_support
-from ._internal.rate_limit_coordinator import RateLimitCoordinator
+from ._internal.rate_limit_coordinator import RateLimitCoordinator, ServerDelayPolicy
 from ._internal.strategy_lifecycle import StrategyLifecycle
 from .artifacts import (
     ArtifactError,
@@ -272,6 +272,7 @@ class ParallelBatchProcessor(
             quota_burst_seconds=config.quota_burst_seconds,
             max_workers=config.max_workers,
             fallback_cooldown_seconds=config.rate_limit.cooldown_seconds,
+            server_delay_policy=ServerDelayPolicy.from_config(config.rate_limit),
         )
         # A private compatibility coordinator serves direct legacy calls made
         # before a strategy exists. Once the first item is admitted, the old
@@ -281,6 +282,7 @@ class ParallelBatchProcessor(
             events=self._events,
             max_cooldown_seconds=config.rate_limit.max_cooldown_seconds,
             fallback_cooldown_seconds=config.rate_limit.cooldown_seconds,
+            server_delay_policy=ServerDelayPolicy.from_config(config.rate_limit),
         )
         self._rate_limit_coord = self._compatibility_rate_limit_coord
         self._compatibility_scope_bound = False

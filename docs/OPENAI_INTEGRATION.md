@@ -376,7 +376,8 @@ are unchanged unless you asked the model for these features.
   `retry-after-ms` (preferred) or `Retry-After` header, it is parsed into
   `ErrorInfo.suggested_wait`, which the
   `RateLimitCoordinator` honors as a *floor* capped by `rate_limit.max_cooldown_seconds` (the
-  `RateLimitStrategy` still owns the default duration when there's no header).
+  `RateLimitStrategy` still owns the default duration when there's no header). With
+  `RateLimitConfig(honor_server_retry_delay=True)` the header sets the cooldown instead.
 - `APITimeoutError` → retryable, timeout.
 - `APIConnectionError` → retryable, network.
 - `APIStatusError` → branches on `status_code`:
