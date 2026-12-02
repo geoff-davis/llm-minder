@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -887,6 +888,40 @@ async def test_schema_and_path_rejections(tmp_path: Path) -> None:
     assert zero_path.stat().st_size > 0
 
 
+def _foreign_sqlite_file(path: Path, kind: str) -> None:
+    if kind == "text":
+        path.write_text("not sqlite", encoding="utf-8")
+        return
+    with closing(sqlite3.connect(path)) as connection, connection:
+        if kind == "foreign-schema":
+            connection.execute("CREATE TABLE foreign_table (id INTEGER)")
+            connection.execute("INSERT INTO foreign_table VALUES (1)")
+        else:  # a blank database tagged with another application's id
+            connection.execute("PRAGMA application_id=1234")
+
+
+@pytest.mark.parametrize("kind", ["text", "foreign-schema", "foreign-application-id"])
+@pytest.mark.asyncio
+async def test_writable_open_leaves_a_foreign_file_byte_identical(
+    tmp_path: Path, kind: str
+) -> None:
+    """#351 G6 (audit row 64): rejected, and neither the file nor its directory is changed."""
+    path = tmp_path / "foreign.sqlite"
+    _foreign_sqlite_file(path, kind)
+    original = path.read_bytes()
+    mtime = path.stat().st_mtime_ns
+    assert original
+    with pytest.raises(ArtifactFormatError):
+        await process_prompts(
+            _CountingStrategy(),
+            [("id", "p")],
+            artifact_store=SqliteArtifactStore(path, identity=_identity()),
+        )
+    assert path.read_bytes() == original
+    assert path.stat().st_mtime_ns == mtime
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["foreign.sqlite"]  # no -wal/-journal
+
+
 _CRASH_DURING_INIT = r"""
 import asyncio, os, sqlite3, sys
 import llm_minder.sqlite_artifacts as module
@@ -1360,31 +1395,6 @@ async def test_external_reader_makes_close_checkpoint_busy_without_data_loss(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_close_finishes_cleanup_under_store_ownership(tmp_path: Path) -> None:
-    store = SqliteArtifactStore(tmp_path / "cancel-close.sqlite", identity=_identity())
-    await store.prepare_item(_item("id", "p"))
-    entered = threading.Event()
-    release = threading.Event()
-    original = store._checkpoint_and_close_sync
-
-    def blocked_close() -> None:
-        entered.set()
-        assert release.wait(timeout=2)
-        original()
-
-    store._checkpoint_and_close_sync = blocked_close  # type: ignore[method-assign]
-    close = asyncio.create_task(store.close())
-    assert await asyncio.to_thread(entered.wait, 1)
-    close.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await close
-    release.set()
-    await store.close()
-    assert store._closed
-    assert store._executor_shutdown
-
-
-@pytest.mark.asyncio
 async def test_malformed_selected_result_reports_sequence_and_item(tmp_path: Path) -> None:
     path = tmp_path / "malformed-result.sqlite"
     await process_prompts(
@@ -1427,11 +1437,7 @@ async def test_logical_row_version_is_validated_before_result_json(tmp_path: Pat
 @pytest.mark.parametrize(
     "invalid_version",
     [
-        pytest.param(2, id="future"),
-        pytest.param(0, id="zero"),
-        pytest.param(-1, id="negative"),
-        pytest.param(7, id="other-positive"),
-        pytest.param("invalid", id="text"),
+        # 0, -1, 2, 7 and text are in the shared matrix (test_store_contract.py, #351 G12).
         pytest.param("true", id="boolean-like-text"),
         pytest.param(sqlite3.Binary(b"1"), id="blob"),
     ],
@@ -1702,20 +1708,4 @@ async def test_small_auto_checkpoint_setting_bounds_wal_growth(tmp_path: Path) -
     assert store._effective_wal_autocheckpoint_pages == 2
     assert store._page_size is not None
     assert max(sizes) <= store._page_size * 32
-    await store.close()
-
-
-@pytest.mark.asyncio
-async def test_close_checkpoint_error_is_raised_once(tmp_path: Path) -> None:
-    store = SqliteArtifactStore(tmp_path / "close-error.sqlite", identity=_identity())
-    await store.prepare_item(_item("id", "p"))
-    original = store._checkpoint_and_close_sync
-
-    def fail_after_close() -> None:
-        original()
-        raise ArtifactIOError("checkpoint failed")
-
-    store._checkpoint_and_close_sync = fail_after_close  # type: ignore[method-assign]
-    with pytest.raises(ArtifactIOError, match="checkpoint failed"):
-        await store.close()
     await store.close()

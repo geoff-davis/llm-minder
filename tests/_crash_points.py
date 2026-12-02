@@ -2,8 +2,9 @@
 
 Each point is reached by test-side monkeypatching; there is no production hook. An installer patches one
 point and runs an *action* when the point is reached. The crash harness passes :func:`kill_self`; the
-in-process close-failure tests planned for #351 (G13/G16) can pass :func:`raise_once` or a cancellation
-action instead, reusing the same knowledge of which private method each store goes through.
+in-process close-failure contract tests (#351 G13/G16, ``tests/test_store_contract.py``) pass
+:func:`raise_once` or a :class:`CancelOwnerTask` instead, reusing the same knowledge of which private
+method each store goes through. They build their context with :func:`in_process_context`.
 
 The installers run inside the child process (``tests/_crash_child.py``). The parent
 (``tests/test_crash_recovery.py``) only reads the table: which store, which workload layer, and the
@@ -12,6 +13,7 @@ outcome read-only inspection is allowed to have before recovery (invariant 2 of 
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 import random
@@ -78,6 +80,53 @@ def raise_once(exc: BaseException) -> Action:
     return action
 
 
+class CancelOwnerTask:
+    """An action that cancels an armed task from whichever thread reaches the point (#351 G16).
+
+    The close points run in executor threads, where ``asyncio.current_task()`` is ``None``, so the
+    owner task and its loop are captured by :meth:`arm`, called from the owner task. The SQLite
+    point patches ``sqlite3.connect`` and so must be installed before the store connects, outside the
+    close; arming separately from installing lets one action serve both stores.
+
+    The first time the point is reached, the action hands ``task.cancel()`` to the loop with
+    ``call_soon_threadsafe`` and waits until the loop has run it, so the caller is known to be
+    cancelled while close cleanup is still in flight. It then holds the cleanup at the point until
+    :attr:`release` is set, so the test can observe the store between the cancellation and the end of
+    cleanup. Both waits are bounded. Later visits do nothing.
+    """
+
+    def __init__(self, timeout: float = 5.0) -> None:
+        self.timeout = timeout
+        self.release = threading.Event()
+        self.delivered = threading.Event()
+        self.cancel_requested: bool | None = None  # what task.cancel() returned
+        self._task: asyncio.Task[Any] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._fired = False
+
+    def arm(self) -> None:
+        """Capture the running task and loop; call from the task to cancel."""
+        self._task = asyncio.current_task()
+        self._loop = asyncio.get_running_loop()
+
+    def __call__(self) -> None:
+        if self._fired:
+            return
+        self._fired = True
+        task, loop = self._task, self._loop
+        if task is None or loop is None:
+            raise AssertionError("CancelOwnerTask reached before arm()")
+
+        def deliver() -> None:
+            self.cancel_requested = task.cancel()
+            self.delivered.set()
+
+        loop.call_soon_threadsafe(deliver)
+        if not self.delivered.wait(self.timeout):
+            raise AssertionError("the loop did not run the cancellation in time")
+        self.release.wait(self.timeout)
+
+
 # ── Side channels written by the child ─────────────────────────────────────
 
 
@@ -93,6 +142,16 @@ class SideLog:
 
     def write(self, line: str) -> None:
         os.write(self._fd, f"{line}\n".encode())
+
+
+class _NullLog(SideLog):
+    """A side log that writes nothing, for installers run in the test process."""
+
+    def __init__(self) -> None:
+        pass
+
+    def write(self, line: str) -> None:
+        pass
 
 
 def read_side_log(path: Path) -> list[str]:
@@ -148,6 +207,21 @@ class ChildContext:
     #: Called with the publication count right after each publication's log entry.
     after_publish: Callable[[int], None] | None = None
     published_count: int = 0
+
+
+def in_process_context(store: Any) -> ChildContext:
+    """A context for running an installer against ``store`` in the test process (#351 G13/G16).
+
+    The side logs write nothing: only the close points are used in-process, and they log nothing.
+    """
+    return ChildContext(
+        path=store.path,
+        workdir=store.path.parent,
+        published_log=_NullLog(),
+        batch_log=_NullLog(),
+        batch_watch=BatchWatch(),
+        store=store,
+    )
 
 
 def record_publication(ctx: ChildContext, item_id: str) -> None:
@@ -304,7 +378,7 @@ def install_jsonl_during_close(ctx: ChildContext, action: Action) -> None:
     def close_sync(handle: Any) -> None:
         ctx.fired = True
         action()
-        original(handle)  # pragma: no cover - only reached by a non-killing action
+        original(handle)  # reached only by a non-killing action (#351)
 
     store._close_sync = close_sync
 

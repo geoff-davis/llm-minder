@@ -8,6 +8,7 @@ test_artifacts.py and test_sqlite_artifacts.py.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -35,6 +36,14 @@ from llm_minder import (
     WorkItemResult,
     process_prompts,
     process_stream,
+)
+from tests._crash_points import (
+    Action,
+    CancelOwnerTask,
+    in_process_context,
+    install_jsonl_during_close,
+    install_sqlite_close_before_checkpoint,
+    raise_once,
 )
 from tests.test_artifacts import _CountingStrategy, _identity, _records
 
@@ -695,7 +704,7 @@ async def _read(store_type: Any, path: Path, **kwargs: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
-def _corrupt_newest_schema_version(store_type: Any, path: Path, value: int) -> None:
+def _corrupt_newest_schema_version(store_type: Any, path: Path, value: Any) -> None:
     """Give the newest item record an unsupported schema version (backend-specific)."""
     if store_type is JsonlArtifactStore:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -1376,3 +1385,142 @@ async def test_resume_policy_none_lookup_returns_none(
     )
     assert strategy.calls == ["p"]
     assert [r.item_id for r in (await _read(store_type, path)).results] == ["id", "id"]
+
+
+# --- #351 PR 2: the per-backend gaps from the #326 audit. ---
+
+
+@pytest.mark.parametrize(
+    ("version", "message"),
+    [
+        pytest.param(0, "Unsupported artifact schema version 0 at", id="zero"),
+        pytest.param(-1, "Unsupported artifact schema version -1 at", id="negative"),
+        pytest.param(2, "Unsupported future artifact schema version 2 at", id="future"),
+        pytest.param(7, "Unsupported future artifact schema version 7 at", id="other-positive"),
+        pytest.param("text", "Unsupported artifact schema version 'text' at", id="text"),
+    ],
+)
+@pytest.mark.parametrize("consumer", ["read", "iter", "lookup-successes", "lookup-all"])
+async def test_invalid_record_schema_version_is_rejected_by_every_consumer(
+    tmp_path: Path, store_type: Any, suffix: str, version: Any, message: str, consumer: str
+) -> None:
+    # G12 (audit row 31). JSONL's boolean case stays in test_artifacts.py (SQLite stores True as
+    # 1), and SQLite's blob and boolean-like text cases stay in test_sqlite_artifacts.py.
+    path = tmp_path / f"row-version-{consumer}{suffix}"
+    await process_prompts(
+        _CountingStrategy(), [("id", "p")], artifact_store=store_type(path, identity=_identity())
+    )
+    _corrupt_newest_schema_version(store_type, path, version)
+
+    with pytest.raises(ArtifactFormatError, match=message):
+        if consumer == "read":
+            await _read(store_type, path)
+        elif consumer == "iter":
+            reader = store_type(path)
+            try:
+                _ = [r async for r in reader.iter_results()]
+            finally:
+                await reader.close()
+        else:
+            policy = (
+                ResumePolicy.REUSE_SUCCESSES
+                if consumer == "lookup-successes"
+                else ResumePolicy.REUSE_ALL
+            )
+            item = LLMWorkItem(item_id="id", strategy=_CountingStrategy(), prompt="p")
+            store = store_type(path, identity=_identity())
+            try:
+                # JSONL validates the whole file in prepare_item; SQLite reads the row in lookup.
+                key = await store.prepare_item(item)
+                await store.lookup(item, key, policy)
+            finally:
+                await store.close()
+
+
+def _install_close_point(monkeypatch: pytest.MonkeyPatch, store: Any, action: Action) -> None:
+    """Run ``action`` inside ``store``'s close cleanup, at the crash harness's close points.
+
+    JSONL: on entry to ``_close_sync``, before the flush and close. SQLite: at
+    ``PRAGMA wal_checkpoint`` inside ``_checkpoint_and_close_sync``. Both run in an executor
+    thread. Call before the store connects: the SQLite point replaces ``sqlite3.connect``.
+    """
+    ctx = in_process_context(store)
+    if isinstance(store, JsonlArtifactStore):
+        install_jsonl_during_close(ctx, action)
+    else:
+        # The installer assigns sqlite3.connect directly; registering the original with
+        # monkeypatch first restores it after the test.
+        monkeypatch.setattr(sqlite3, "connect", sqlite3.connect)
+        install_sqlite_close_before_checkpoint(ctx, action)
+
+
+async def test_close_error_is_raised_once_and_a_later_close_returns_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    # G13, second half (audit row 44).
+    path = tmp_path / f"close-error{suffix}"
+    store = store_type(path, identity=_identity())
+    failure: Exception = (
+        OSError("injected close failure")
+        if store_type is JsonlArtifactStore
+        else sqlite3.OperationalError("injected close failure")
+    )
+    _install_close_point(monkeypatch, store, raise_once(failure))
+    item = LLMWorkItem(item_id="id", strategy=_CountingStrategy(), prompt="p")
+    key = await store.prepare_item(item)
+    await store.append(item, key, WorkItemResult(item_id="id", success=True, output="P"))
+    handle = getattr(store, "_handle", None)
+    try:
+        with pytest.raises(ArtifactIOError, match="injected close failure"):
+            await store.close()
+        assert await store.close() is None
+        assert await store.close() is None
+    finally:
+        # JSONL: the failure is injected before _close_sync closes the handle, which close()
+        # has already detached and does not retry.
+        if handle is not None:
+            handle.close()
+    assert [r.item_id for r in (await _read(store_type, path)).results] == ["id"]
+
+
+async def test_cancelled_close_finishes_cleanup_and_a_later_close_completes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    # G16 (audit row 47).
+    path = tmp_path / f"cancelled-close{suffix}"
+    store = store_type(path, identity=_identity())
+    cancel = CancelOwnerTask()
+    _install_close_point(monkeypatch, store, cancel)
+    item = LLMWorkItem(item_id="id", strategy=_CountingStrategy(), prompt="p")
+    key = await store.prepare_item(item)
+    await store.append(item, key, WorkItemResult(item_id="id", success=True, output="P"))
+    handle = getattr(store, "_handle", None)
+
+    async def close_as_owner() -> None:
+        cancel.arm()
+        await store.close()
+
+    owner = asyncio.create_task(close_as_owner())
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        # The cancellation was delivered from inside close cleanup, which is still held there.
+        assert cancel.delivered.is_set()
+        assert cancel.cancel_requested is True
+        later = asyncio.create_task(store.close())
+        done, _ = await asyncio.wait({later}, timeout=0.1)
+        assert not done, "a later close() must wait for the cancelled close's cleanup"
+    finally:
+        cancel.release.set()
+    assert await asyncio.wait_for(later, timeout=5) is None
+    assert await store.close() is None
+
+    if store_type is JsonlArtifactStore:
+        assert handle is not None and handle.closed
+        assert store._handle is None
+    else:
+        assert store._connection is None
+        assert store._executor_shutdown
+        wal = Path(f"{path}-wal")
+        assert not wal.exists() or wal.stat().st_size == 0  # the checkpoint ran
+    assert [r.item_id for r in (await _read(store_type, path)).results] == ["id"]
