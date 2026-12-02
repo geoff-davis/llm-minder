@@ -199,7 +199,11 @@ class ProcessorObserver(ABC):
 - `ITEM_REPLAYED`: `{item_id, submission_index, success, error_type, error_category}`
 - `ITEM_DEADLINE_EXCEEDED`: `{item_id}`
 - `RATE_LIMIT_HIT`: `{item_id, worker_id, quota_scope_id, strategy_type}`
-- `COOLDOWN_STARTED`: `{worker_id, duration, consecutive, quota_scope_id?, strategy_type?}`
+- `COOLDOWN_STARTED`: `{worker_id, duration, consecutive, cooldown_source, quota_scope_id?,
+  strategy_type?}`. `cooldown_source` is `"server"` when the provider's retry delay set the
+  duration (`RateLimitConfig.honor_server_retry_delay`), `"strategy"` when the rate limit
+  strategy did, and `"fallback"` when the strategy failed and `cooldown_seconds` was used. A
+  server delay that only raised the duration as a floor keeps the source of the value it raised.
 - `COOLDOWN_ENDED`: `{duration, error?}`
 
 A key marked `?` may be absent. The keys listed here are the documented payload that

@@ -22,7 +22,7 @@ from .cleanup import (
     stop_owned_tasks,
 )
 from .event_dispatcher import EventDispatcher
-from .rate_limit_coordinator import RateLimitCoordinator
+from .rate_limit_coordinator import RateLimitCoordinator, ServerDelayPolicy
 
 _REQUEST_UNITS = 1.0
 _FLOAT_TOLERANCE = 1e-9
@@ -566,6 +566,7 @@ class AdmissionRegistry:
         quota_burst_seconds: float | None = None,
         max_workers: int | None = None,
         fallback_cooldown_seconds: float = 300.0,
+        server_delay_policy: ServerDelayPolicy | None = None,
         clock: Callable[[], float] = time.perf_counter,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -574,6 +575,7 @@ class AdmissionRegistry:
         self._max_workers = max_workers
         self._warned_scope_count = False
         self._fallback_cooldown_seconds = fallback_cooldown_seconds
+        self._server_delay_policy = server_delay_policy
         self._rate_limit_strategy = rate_limit_strategy
         self._events = events
         self._max_requests_per_minute = max_requests_per_minute
@@ -623,6 +625,7 @@ class AdmissionRegistry:
                     quota_scope_id=ordinal,
                     max_cooldown_seconds=self._max_cooldown_seconds,
                     fallback_cooldown_seconds=self._fallback_cooldown_seconds,
+                    server_delay_policy=self._server_delay_policy,
                 ),
                 quota_gate=QuotaGate(
                     self._max_requests_per_minute,

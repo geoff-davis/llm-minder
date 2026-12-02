@@ -44,7 +44,7 @@ from .cleanup import CleanupAction, CleanupReport, SharedCloser
 from .event_dispatcher import EventDispatcher
 from .guardrails import AbortController
 from .item_executor import ItemExecutor
-from .rate_limit_coordinator import RateLimitCoordinator
+from .rate_limit_coordinator import RateLimitCoordinator, ServerDelayPolicy
 from .strategy_lifecycle import StrategyLifecycle
 
 logger = logging.getLogger(__name__)
@@ -122,6 +122,7 @@ class ExecutorHost(Generic[TInput, TOutput, TContext]):
             quota_burst_seconds=config.quota_burst_seconds,
             max_workers=config.max_workers,
             fallback_cooldown_seconds=config.rate_limit.cooldown_seconds,
+            server_delay_policy=ServerDelayPolicy.from_config(config.rate_limit),
         )
         # Queue-less hosts are constructed for one strategy, so this old
         # private alias can point at that strategy's real scoped coordinator.
@@ -135,6 +136,7 @@ class ExecutorHost(Generic[TInput, TOutput, TContext]):
                 events=self._events,
                 max_cooldown_seconds=config.rate_limit.max_cooldown_seconds,
                 fallback_cooldown_seconds=config.rate_limit.cooldown_seconds,
+                server_delay_policy=ServerDelayPolicy.from_config(config.rate_limit),
             )
             self._owns_compatibility_coordinator = True
         self._strategy_lifecycle: StrategyLifecycle[TOutput] = StrategyLifecycle()

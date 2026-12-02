@@ -121,6 +121,16 @@ class RateLimitConfig:
     # Cap on the exponentially-backed-off cooldown (cooldown_seconds *
     # backoff_multiplier^n never exceeds this).
     max_cooldown_seconds: float = _DEFAULT_MAX_COOLDOWN_SECONDS
+    # Opt-in (#335): when the provider's error carries a retry delay (Retry-After,
+    # Gemini RetryInfo), use it as the cooldown instead of only as a floor. The
+    # cooldown is the delay plus a margin of max(0.5s, 10%), multiplied by
+    # backoff_multiplier for each consecutive rate limit, and kept within
+    # [min_cooldown_seconds, max_cooldown_seconds]. Without a server delay the
+    # strategy's cooldown applies as usual.
+    honor_server_retry_delay: bool = False
+    # Lower bound on a cooldown taken from a server delay. Ignored unless
+    # honor_server_retry_delay is set; then it must not exceed max_cooldown_seconds.
+    min_cooldown_seconds: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate configuration on construction."""
@@ -182,6 +192,22 @@ class RateLimitConfig:
             )
         # No max_cooldown_seconds >= cooldown_seconds check here: __post_init__
         # lifts the cap unconditionally, so the invariant holds by construction.
+        if not isinstance(self.honor_server_retry_delay, bool):
+            raise ValueError(
+                f"honor_server_retry_delay must be a bool (got {self.honor_server_retry_delay!r})"
+            )
+        _validate_number(self.min_cooldown_seconds, name="min_cooldown_seconds")
+        if self.min_cooldown_seconds < 0:
+            raise ValueError(f"min_cooldown_seconds must be >= 0 (got {self.min_cooldown_seconds})")
+        # Checked after __post_init__'s lift of the cap, and never lifted itself: a
+        # minimum above the cap is a contradiction, not a value to adjust. Only with
+        # the option on, where the minimum applies; otherwise a config with a small
+        # cap (cooldown_seconds=0, max_cooldown_seconds=0) would start failing.
+        if self.honor_server_retry_delay and self.min_cooldown_seconds > self.max_cooldown_seconds:
+            raise ValueError(
+                f"min_cooldown_seconds ({self.min_cooldown_seconds}) must be <= "
+                f"max_cooldown_seconds ({self.max_cooldown_seconds})."
+            )
         if self.slow_start_final_delay < 0:
             raise ValueError(
                 f"slow_start_final_delay must be >= 0 (got {self.slow_start_final_delay})."

@@ -535,8 +535,10 @@ class ErrorInfo:
         suggested_wait: For rate limits, a server-suggested minimum wait in
             seconds (e.g. parsed from a ``Retry-After`` header). The
             ``RateLimitCoordinator`` honors this as a *floor* on the cooldown:
-            the backoff strategy may wait longer, subject to the configured maximum. ``None``
-            means "no suggestion; use the strategy's value as-is".
+            the backoff strategy may wait longer, subject to the configured maximum. With
+            ``RateLimitConfig.honor_server_retry_delay`` it sets the cooldown instead (plus
+            a margin, escalating on consecutive rate limits). ``None`` means "no
+            suggestion; use the strategy's value as-is".
         hint: Optional human-readable remediation hint for the operator
             (e.g. "top up your prepaid balance" for a 402). Surfaced in the
             logs when the error is non-retryable so a misconfiguration doesn't

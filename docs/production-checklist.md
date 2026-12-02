@@ -176,6 +176,8 @@ errors use per-item retry backoff instead. Billing and daily-quota exhaustion
 | `backoff_multiplier` | Grows the cooldown on consecutive rate limits |
 | `slow_start_items` / `slow_start_initial_delay` / `slow_start_final_delay` | Ramp delays as workers resume after a cooldown |
 | `max_cooldown_seconds` | Cap on the escalated cooldown (default 600s) |
+| `honor_server_retry_delay` | Opt in to using a server retry delay as the cooldown, not only as a floor (default off) |
+| `min_cooldown_seconds` | Lower bound on a cooldown taken from a server retry delay (default 1s) |
 
 Pair with proactive limiting (`ProcessorConfig(max_requests_per_minute=...)`) to
 stay under quota before you trip a 429 at all.

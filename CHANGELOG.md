@@ -64,6 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names are provisional. See
   [Attempt admission hook](docs/guardrails.md#attempt-admission-hook), which includes
   a worked hard spend cap with Anthropic cache pricing ([#331]).
+- `RateLimitConfig(honor_server_retry_delay=True)` uses a provider's retry delay
+  (`Retry-After`, Gemini `retryDelay`) as the cooldown instead of only as a floor, so
+  a "retry in 7 s" pauses workers for about 7.7 s rather than the 300 s default. The
+  cooldown is the delay plus a margin of 0.5 s or 10%, escalated by
+  `backoff_multiplier` on consecutive rate limits and kept between the new
+  `min_cooldown_seconds` (default 1 s) and `max_cooldown_seconds`. Off by default;
+  rate limits without a retry delay are unchanged. `COOLDOWN_STARTED` gains
+  `cooldown_source` (`"server"`, `"strategy"` or `"fallback"`). See
+  [the cooldown trade-off](docs/choosing-your-limits.md#step-1-configure-a-probing-run)
+  ([#335]).
 
 ### Changed
 
@@ -92,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#314]: https://github.com/geoff-davis/llm-minder/issues/314
 [#315]: https://github.com/geoff-davis/llm-minder/issues/315
 [#331]: https://github.com/geoff-davis/llm-minder/issues/331
+[#335]: https://github.com/geoff-davis/llm-minder/issues/335
 [#379]: https://github.com/geoff-davis/llm-minder/issues/379
 [#384]: https://github.com/geoff-davis/llm-minder/issues/384
 [#403]: https://github.com/geoff-davis/llm-minder/issues/403
