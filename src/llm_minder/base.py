@@ -370,8 +370,14 @@ class WorkItemTiming:
 
     @property
     def execution_seconds(self) -> float:
-        """Seconds running the strategy (``execute()``, or ``dry_run()`` in a dry run), summed over
-        every try. Excludes the admission, cooldown and retry-backoff waits around it."""
+        """Seconds in each try's execution phase, summed over every try.
+
+        The phase is the strategy call plus the framework's work after it returns: result
+        unpacking, usage, budget and cache accounting, and RPM/TPM quota reconciliation, including
+        delivery of ``QUOTA_RECONCILED`` to observers, so a slow observer adds to it. In a dry
+        run only ``dry_run()`` is timed. Excludes the capacity and quota admission waits,
+        cooldowns and retry backoff.
+        """
         return sum(attempt.execution_seconds for attempt in self.attempts)
 
     @property

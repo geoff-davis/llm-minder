@@ -233,7 +233,10 @@ class CacheGroupTracker:
 
     @property
     def window(self) -> int:
-        """How many recent attempts per group the rolling hit rate covers."""
+        """How many recent measured calls per group the rolling hit rate covers.
+
+        Calls without input-token counts do not enter or advance the window.
+        """
         return self._window
 
     def reset(self) -> None:
