@@ -54,7 +54,7 @@ from ..strategies import (
     TokenEstimationError,
     TokenEstimatorRequired,
 )
-from ..strategies.errors import _framework_owned_error_info
+from ..strategies.errors import ProviderLimit, _framework_owned_error_info
 from ..token_estimation import TokenEstimate
 from ..token_extractor import TokenUsageObservation
 from .admission import (
@@ -408,7 +408,9 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
         observed_generation: int | None = None,
         suggested_wait: float | None = None,
         strategy_type: str | None = None,
+        provider_limits: tuple[ProviderLimit, ...] = (),
     ) -> None:
+        state.cooldown.record_provider_limits(provider_limits)
         prepared = self._current_prepared()
         wait = prepared.runtime_state.current_attempt.wait_for_rate_limit if prepared else True
         await state.cooldown.handle_rate_limit(
@@ -2171,6 +2173,7 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                 observed_generation,
                 error_info.suggested_wait,
                 type(strategy).__name__,
+                error_info.provider_limits,
             )
 
             # Re-raise the original exception to trigger retry logic

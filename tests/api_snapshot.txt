@@ -114,7 +114,8 @@ class BatchResult(Generic)
     field total_cache_write_tokens: int (init=False) = 0
     field termination: BatchTermination = <factory: BatchTermination(kind='completed', reason=None, error_category=None, triggering_item_id=None)>
     field wall_time_seconds: float | None = None
-    __init__(self, results: list[WorkItemResult[~TOutput, ~TContext]], termination: BatchTermination = <factory>, wall_time_seconds: float | None = None) -> None
+    field provider_limits: tuple[ProviderLimit, ...] = ()
+    __init__(self, results: list[WorkItemResult[~TOutput, ~TContext]], termination: BatchTermination = <factory>, wall_time_seconds: float | None = None, provider_limits: tuple[ProviderLimit, ...] = ()) -> None
     def by_id(self) -> dict[str, WorkItemResult[~TOutput, ~TContext]]
     property cache_hit_rate -> float
     def effective_input_tokens(self, cached_token_rate: float, *, cache_write_rate: float | None = None) -> int
@@ -278,7 +279,8 @@ class ErrorInfo
     field error_category: str
     field suggested_wait: float | None = None
     field hint: str | None = None
-    __init__(self, is_retryable: bool, is_rate_limit: bool, is_timeout: bool, error_category: str, suggested_wait: float | None = None, hint: str | None = None) -> None
+    field provider_limits: tuple[ProviderLimit, ...] (kw_only) = ()
+    __init__(self, is_retryable: bool, is_rate_limit: bool, is_timeout: bool, error_category: str, suggested_wait: float | None = None, hint: str | None = None, *, provider_limits: tuple[ProviderLimit, ...] = ()) -> None
 class ExponentialBackoffStrategy(RateLimitStrategy)
     __init__(self, initial_cooldown: float = 300.0, max_cooldown: float = 600.0, backoff_multiplier: float = 1.5, slow_start_items: int = 50, slow_start_initial_delay: float = 2.0, slow_start_final_delay: float = 0.1)
     async def on_rate_limit(self, worker_id: int, consecutive_limit_count: int) -> float
@@ -373,6 +375,7 @@ class LLMCallPool(Generic)
     def cache_stats(self) -> dict[str, Any]
     property cache_tracker -> CacheGroupTracker
     def describe_limits(self) -> EffectiveLimits
+    def provider_limits(self) -> list[dict[str, Any]]
     def reset_cache_stats(self) -> None
     def resume(self) -> BatchTermination | None
     async def submit(self, prompt: str | Sequence[Mapping[str, Any]], *, timeout: float | None = None) -> TOutput
@@ -573,6 +576,16 @@ class ProcessorConfig
 class ProcessorObserver(ABC)
     async def on_event(self, event: ProcessingEvent, data: dict[str, Any]) -> None
 ProgressCallbackFunc: Callable[[int, int, str], Awaitable[None] | None]
+class ProviderLimit
+    field dimension: ProviderLimitDimension (kw_only)
+    field window: ProviderLimitWindow | None (kw_only)
+    field limit: float | None (kw_only) = None
+    field remaining: float | None (kw_only) = None
+    field reset_seconds: float | None (kw_only) = None
+    field source: str (kw_only)
+    field quota_id: str | None (kw_only) = None
+    __init__(self, *, dimension: ProviderLimitDimension, window: ProviderLimitWindow | None, limit: float | None = None, remaining: float | None = None, reset_seconds: float | None = None, source: str, quota_id: str | None = None) -> None
+    def to_dict(self) -> dict[str, Any]
 class ProviderResponseError(LLMMinderError)
     __init__(self, message: str, *, code: int | None = None, provider_error: Any = None, token_usage: TokenUsage | dict[str, int] | None = None)
 class PydanticAIErrorClassifier(OpenAIErrorClassifier)

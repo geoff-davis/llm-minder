@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from ..observers import ProcessingEvent
 from ..strategies import RateLimitStrategy
+from ..strategies.errors import ProviderLimit
 from .backoff import capped_backoff
 from .cleanup import (
     CleanupInterruptedError,
@@ -118,6 +119,8 @@ class RateLimitCoordinator:
         self._fallback_cooldown_seconds = fallback_cooldown_seconds
         # None: a server delay is only a floor on the strategy's cooldown (default).
         self._server_delay_policy = server_delay_policy
+        # Latest provider-reported limit per (dimension, window, source) (#334).
+        self._provider_limits: dict[tuple[str, str | None, str], ProviderLimit] = {}
         self._strategy = rate_limit_strategy
         self._events = events
         self._quota_scope_id = quota_scope_id
@@ -192,6 +195,34 @@ class RateLimitCoordinator:
             self._slow_start_active = False
             self._items_since_resume = 0
             return 0.0
+
+    def record_provider_limits(self, limits: tuple[ProviderLimit, ...]) -> None:
+        """Keep the latest provider-reported limit per (dimension, window, source) (#334).
+
+        Logs once when a key is first seen or its ``limit`` changes; ``remaining``
+        and ``reset_seconds`` change on every response and are not logged.
+        """
+        for limit in limits:
+            key = (limit.dimension, limit.window, limit.source)
+            previous = self._provider_limits.get(key)
+            self._provider_limits[key] = limit
+            if previous is None or previous.limit != limit.limit:
+                scope_log = (
+                    f" scope={self._quota_scope_id}" if self._quota_scope_id is not None else ""
+                )
+                logger.info(
+                    "[RATE-LIMIT]Provider %s reports a %s limit%s of %s%s.",
+                    limit.source,
+                    limit.dimension,
+                    f" per {limit.window}" if limit.window is not None else "",
+                    "unknown" if limit.limit is None else f"{limit.limit:g}",
+                    scope_log,
+                )
+
+    @property
+    def provider_limits(self) -> tuple[ProviderLimit, ...]:
+        """The latest provider-reported limits recorded for this scope."""
+        return tuple(self._provider_limits.values())
 
     @property
     def is_paused(self) -> bool:

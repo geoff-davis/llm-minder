@@ -24,6 +24,7 @@ STREAM_INTERFACE = {
     "_completion_counts",
     "_end_stream_production",
     "_close_after_run",
+    "_provider_limits_snapshot",
 }
 
 

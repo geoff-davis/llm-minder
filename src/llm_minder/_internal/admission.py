@@ -13,6 +13,7 @@ from typing import Any
 
 from ..llm_strategies import LLMCallStrategy
 from ..strategies import QuotaScopeError, RateLimitStrategy, TokenEstimateExceedsLimit
+from ..strategies.errors import ProviderLimit
 from ..token_estimation import TokenEstimate
 from .cleanup import (
     CleanupStep,
@@ -585,6 +586,9 @@ class AdmissionRegistry:
         self._scope_entries: dict[int, ScopeAdmissionState] = {}
         self._strategy_entries: dict[int, _StrategyScopeEntry] = {}
         self._next_ordinal = 1
+        # (ordinal, limits) of scopes closed by shutdown(), so their provider limits stay
+        # reportable without keeping the scope, its coordinator or its quota gate alive.
+        self._retired_limits: list[tuple[int, tuple[ProviderLimit, ...]]] = []
         self._closed = False
 
     @staticmethod
@@ -662,6 +666,26 @@ class AdmissionRegistry:
     def states(self) -> tuple[ScopeAdmissionState, ...]:
         return tuple(self._scope_entries.values())
 
+    def provider_limits(self) -> tuple[ProviderLimit, ...]:
+        """Every scope's latest provider-reported limits, in scope order (#334)."""
+        return tuple(limit for _, limits in self._reporting_limits() for limit in limits)
+
+    def provider_limit_stats(self) -> list[dict[str, Any]]:
+        """The same limits as JSON-serializable dicts, each with its ``quota_scope_id``."""
+        return [
+            {**limit.to_dict(), "quota_scope_id": ordinal}
+            for ordinal, limits in self._reporting_limits()
+            for limit in limits
+        ]
+
+    def _reporting_limits(self) -> list[tuple[int, tuple[ProviderLimit, ...]]]:
+        """Live and shut-down scopes' limits, by ordinal, so limits outlive the run's close."""
+        live = [
+            (state.ordinal, state.cooldown.provider_limits)
+            for state in self._scope_entries.values()
+        ]
+        return sorted([*self._retired_limits, *live], key=lambda entry: entry[0])
+
     def cleanup_steps(
         self, compatibility_coordinator: RateLimitCoordinator | None = None
     ) -> list[CleanupStep]:
@@ -698,6 +722,9 @@ class AdmissionRegistry:
                 errors.extend(scope_errors)
                 continue
             self._scope_entries.pop(key, None)
+            limits = state.cooldown.provider_limits
+            if limits:
+                self._retired_limits.append((state.ordinal, limits))
         if not errors:
             self._strategy_entries.clear()
             return

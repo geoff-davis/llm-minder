@@ -345,6 +345,15 @@ class LLMCallPool(Generic[TOutput]):
         """
         return self._cache_tracker.stats()
 
+    def provider_limits(self) -> list[dict[str, Any]]:
+        """Provider-reported rate limits seen so far, latest per quota scope (#334).
+
+        A JSON-serializable list of dicts (the :class:`ProviderLimit` fields plus
+        ``quota_scope_id``), the shape ``ParallelBatchProcessor.get_stats()`` uses
+        under ``"provider_limits"``. Provisional.
+        """
+        return self._host._admission_registry.provider_limit_stats()
+
     def reset_cache_stats(self) -> None:
         """Clear the per-group cache statistics, including the 64-group cap's overflow.
 

@@ -72,7 +72,7 @@ from .strategies import (
     QuotaScopeError,
     RateLimitStrategy,
 )
-from .strategies.errors import ABORT_RESULT_CATEGORIES
+from .strategies.errors import ABORT_RESULT_CATEGORIES, ProviderLimit
 from .token_extractor import TokenExtractor
 
 logger = logging.getLogger(__name__)
@@ -504,8 +504,9 @@ class ParallelBatchProcessor(
         self._start_guardrail_run()
 
     # Private interface for the streaming helpers (#175). streaming.py drives
-    # the processor through its public streaming methods plus these three and
-    # _close_after_run(), and touches no other private state;
+    # the processor through its public streaming methods plus these three,
+    # _close_after_run() and _provider_limits_snapshot() (#334), and touches no
+    # other private state;
     # tests/test_streaming_interface.py enforces that, so a change to stream
     # ownership or finalization happens here rather than in streaming.py.
 
@@ -575,7 +576,11 @@ class ParallelBatchProcessor(
             stats["provider_calls_started"] = self._abort_controller.provider_calls_started
         if self._cache_tracker is not None:
             stats.update(self._cache_tracker.stats())
+        stats["provider_limits"] = self._admission_registry.provider_limit_stats()
         return stats
+
+    def _provider_limits_snapshot(self) -> tuple[ProviderLimit, ...]:
+        return self._admission_registry.provider_limits()
 
     async def add_work(self, work_item: LLMWorkItem[TInput, TOutput, TContext]) -> None:
         """Queue a work item and register its identity-scoped admission state."""

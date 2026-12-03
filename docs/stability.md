@@ -100,6 +100,7 @@ removed in 1.0; see [Removed in 1.0](#removed-in-10).
 | `CacheGroupTracker`, `CacheFloorBreach` | Provisional (new in 0.30, with the cache-group statistics) |
 | `describe_limits`, `EffectiveLimits`, `LimitRow`, `summarize_gate_waits`, `GateWaitReport`, `GateWait` | Provisional (new in 1.1, with the limit report) |
 | `AttemptAdmission`, `AttemptRequest` | Provisional (new in 1.2, with the attempt admission hook) |
+| `ProviderLimit` | Provisional (new in 1.2, with provider-reported rate limits). `ErrorInfo.provider_limits`, `BatchResult.provider_limits`, `LLMCallPool.provider_limits()` and the `provider_limits` key of `get_stats()` are provisional too |
 
 ### Strategies, models and classifiers
 

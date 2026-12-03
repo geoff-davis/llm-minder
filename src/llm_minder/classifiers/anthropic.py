@@ -22,6 +22,7 @@ import asyncio
 from ..strategies.errors import (
     ErrorClassifier,
     ErrorInfo,
+    _header_provider_limits,
     _retry_after_seconds,
     http_status,
     matches_any_pattern,
@@ -134,6 +135,7 @@ class AnthropicErrorClassifier(ErrorClassifier):
                 is_timeout=False,
                 error_category="rate_limit",
                 suggested_wait=_retry_after_seconds(exception),
+                provider_limits=_header_provider_limits(exception, "anthropic"),
             )
         if status == _OVERLOAD_STATUS:
             return ErrorInfo(
