@@ -533,3 +533,47 @@ async def test_get_stats_without_limits_is_an_empty_list():
 
     async with ParallelBatchProcessor(config=_config()) as proc:
         assert (await proc.get_stats())["provider_limits"] == []
+
+
+class _ScopeKey:
+    pass
+
+
+class _ScopedStrategy(LLMCallStrategy[str]):
+    def __init__(self, scope: _ScopeKey) -> None:
+        self.scope = scope
+
+    @property
+    def quota_scope(self) -> _ScopeKey:
+        return self.scope
+
+    async def execute(self, prompt: str, attempt: int, timeout: float, state: Any = None):
+        return "ok", {}, None
+
+
+@pytest.mark.parametrize("with_limits", [True, False])
+async def test_shutdown_releases_scopes_but_keeps_their_limits(with_limits: bool) -> None:
+    # Review R1: after a successful shutdown the registry keeps only (ordinal, limits), not the
+    # scope, its coordinator or its quota gate.
+    import gc
+    import weakref
+
+    from llm_minder import ParallelBatchProcessor
+
+    processor = ParallelBatchProcessor[str, None]()
+    registry = processor._admission_registry
+    scopes = [_ScopeKey(), _ScopeKey()]
+    refs = [weakref.ref(scope) for scope in scopes]
+    states = [registry.resolve(_ScopedStrategy(scope)) for scope in scopes]
+    if with_limits:
+        states[1].cooldown.record_provider_limits((_limit(limit=15),))
+        states[0].cooldown.record_provider_limits((_limit(source="openai", window=None, limit=9),))
+    ordinals = [state.ordinal for state in states]
+    del scopes, states
+    await processor.shutdown()
+    await processor.shutdown()  # idempotent: no duplicate entries
+    gc.collect()
+    assert [ref() for ref in refs] == [None, None]
+    expected = [(9.0, ordinals[0]), (15.0, ordinals[1])] if with_limits else []
+    assert [(e["limit"], e["quota_scope_id"]) for e in registry.provider_limit_stats()] == expected
+    assert [limit.limit for limit in registry.provider_limits()] == [e[0] for e in expected]
