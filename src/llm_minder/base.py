@@ -361,22 +361,37 @@ class WorkItemTiming:
 
     @property
     def admission_wait_seconds(self) -> float:
+        """Seconds waiting for a provider-capacity (concurrency) slot, summed over every try.
+
+        Includes the startup ramp's waits at that gate. RPM/TPM quota waits are separate, in
+        ``quota_wait_seconds``.
+        """
         return sum(attempt.admission_wait_seconds for attempt in self.attempts)
 
     @property
     def execution_seconds(self) -> float:
+        """Seconds running the strategy (``execute()``, or ``dry_run()`` in a dry run), summed over
+        every try. Excludes the admission, cooldown and retry-backoff waits around it."""
         return sum(attempt.execution_seconds for attempt in self.attempts)
 
     @property
     def startup_ramp_wait_seconds(self) -> float:
+        """Seconds delayed by the startup ramp or by slow start after a cooldown, summed over every
+        try. The startup ramp's part is also counted in ``admission_wait_seconds``."""
         return sum(attempt.startup_ramp_wait_seconds for attempt in self.attempts)
 
     @property
     def provider_seconds(self) -> float:
+        """Seconds inside provider calls timed by the built-in models, summed over every try.
+
+        A try whose strategy does not time its provider call (most custom strategies) counts as 0;
+        each ``AttemptTiming.provider_seconds`` is ``None`` there.
+        """
         return sum(attempt.provider_seconds or 0.0 for attempt in self.attempts)
 
     @property
     def cooldown_wait_seconds(self) -> float:
+        """Seconds paused by a coordinated rate-limit cooldown, summed over every try."""
         return sum(attempt.cooldown_wait_seconds for attempt in self.attempts)
 
     @property
@@ -386,6 +401,7 @@ class WorkItemTiming:
 
     @property
     def retry_backoff_seconds(self) -> float:
+        """Seconds sleeping in retry backoff between tries, summed over every try."""
         return sum(attempt.retry_backoff_seconds for attempt in self.attempts)
 
 

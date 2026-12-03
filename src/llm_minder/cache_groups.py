@@ -233,6 +233,7 @@ class CacheGroupTracker:
 
     @property
     def window(self) -> int:
+        """How many recent attempts per group the rolling hit rate covers."""
         return self._window
 
     def reset(self) -> None:

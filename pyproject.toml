@@ -120,6 +120,8 @@ docs = [
     # pymdown-extensions 12.2 changed Highlight's constructor; mkdocstrings handles it
     # from 1.0.7.
     "mkdocstrings[python]>=1.0.7",
+    # Overrides without their own docstring show the base method's (#346).
+    "griffe-inherited-docstrings>=1.1.4",
     "pymdown-extensions>=10.0",
     "matplotlib>=3.8",  # generate_benchmark_charts.py (docs/benchmarks.md figures)
 ]
