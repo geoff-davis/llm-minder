@@ -227,6 +227,8 @@ first, and on message text only for exceptions without either:
 - 429 → retryable rate limit with a coordinated cooldown. A `retry-after-ms` or
   `retry-after` header becomes `ErrorInfo.suggested_wait`, a floor on the
   cooldown (or the cooldown itself with `RateLimitConfig.honor_server_retry_delay`).
+  Any `anthropic-ratelimit-*` headers become `ErrorInfo.provider_limits` (see
+  [what the provider tells you](choosing-your-limits.md#what-the-provider-tells-you-about-its-limits)).
   A 429 whose `error_code` is `enforced_spend_limit_reached` is
   `insufficient_balance` instead: not retried.
 - 529 (overloaded) → retryable, category `server_overload`, and treated like a rate

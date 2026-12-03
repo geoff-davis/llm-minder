@@ -185,6 +185,7 @@ from .strategies import (
     ItemDeadlineExceeded,
     LLMMinderError,
     MiddlewareContractError,
+    ProviderLimit,
     ProviderResponseError,
     QuotaScopeError,
     RateLimitRetriesExceeded,
@@ -327,6 +328,7 @@ __all__ = [
     # Error Classification Strategies
     "ErrorClassifier",
     "ErrorInfo",
+    "ProviderLimit",
     "DefaultErrorClassifier",
     "EmptyResponseError",
     "TruncatedResponseError",

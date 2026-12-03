@@ -371,6 +371,37 @@ with a token estimator if it's the tighter limit.
 - **The probe spends real quota.** Keep the sample small and run it at a quiet
   time, or it competes with production traffic and measures less than you have.
 
+### What the provider tells you about its limits
+
+When a 429 carries the provider's own limits, the classifier records them as
+`ProviderLimit` entries (provisional). After a run, read them from
+`BatchResult.provider_limits`, from `get_stats()["provider_limits"]` on a
+processor, or from `pool.provider_limits()` on an `LLMCallPool`. The last two
+are lists of dicts that add each entry's `quota_scope_id`:
+
+<!-- doc-snippet: skip -->
+```python
+result = await process_prompts(strategy, prompts, config=config)
+for limit in result.provider_limits:
+    print(limit.source, limit.dimension, limit.window, limit.limit, limit.remaining)
+```
+
+- **Gemini** reports `QuotaFailure` violations: the dimension and window come
+  from the `quotaId` (for example `GenerateRequestsPerMinutePerProjectPerModel`
+  is requests per minute) and `limit` from `quotaValue`. No `remaining` or reset.
+- **OpenAI-format headers** (`source="openai"`, also on OpenRouter, DeepSeek and
+  PydanticAI when the provider sends them): `x-ratelimit-limit-*`,
+  `x-ratelimit-remaining-*` and `x-ratelimit-reset-*` for requests and tokens.
+  The headers don't name a window, so `window` is `None`.
+- **Anthropic** headers: `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`.
+
+Each processor keeps the latest entry per scope, dimension, window and source,
+and logs one INFO line when a limit is first seen or changes. The limits are
+read only from 429 responses, so a run with no rate limit reports none, and
+`remaining` and `reset_seconds` describe the moment of that response.
+llm-minder does not act on them: use them to pick `max_requests_per_minute` and
+`max_tokens_per_minute` (step 4).
+
 ## The decision tree
 
 ```text

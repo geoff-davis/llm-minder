@@ -13,6 +13,7 @@ from typing import Any
 
 from ..llm_strategies import LLMCallStrategy
 from ..strategies import QuotaScopeError, RateLimitStrategy, TokenEstimateExceedsLimit
+from ..strategies.errors import ProviderLimit
 from ..token_estimation import TokenEstimate
 from .cleanup import (
     CleanupStep,
@@ -585,6 +586,8 @@ class AdmissionRegistry:
         self._scope_entries: dict[int, ScopeAdmissionState] = {}
         self._strategy_entries: dict[int, _StrategyScopeEntry] = {}
         self._next_ordinal = 1
+        # Scopes closed by shutdown(), kept so their provider limits stay reportable.
+        self._retired_states: list[ScopeAdmissionState] = []
         self._closed = False
 
     @staticmethod
@@ -662,6 +665,26 @@ class AdmissionRegistry:
     def states(self) -> tuple[ScopeAdmissionState, ...]:
         return tuple(self._scope_entries.values())
 
+    def provider_limits(self) -> tuple[ProviderLimit, ...]:
+        """Every scope's latest provider-reported limits, in scope order (#334)."""
+        return tuple(
+            limit for state in self._reporting_states() for limit in state.cooldown.provider_limits
+        )
+
+    def provider_limit_stats(self) -> list[dict[str, Any]]:
+        """The same limits as JSON-serializable dicts, each with its ``quota_scope_id``."""
+        return [
+            {**limit.to_dict(), "quota_scope_id": state.ordinal}
+            for state in self._reporting_states()
+            for limit in state.cooldown.provider_limits
+        ]
+
+    def _reporting_states(self) -> list[ScopeAdmissionState]:
+        """Live and shut-down scopes, by ordinal, so limits outlive the run's close."""
+        return sorted(
+            [*self._retired_states, *self._scope_entries.values()], key=lambda s: s.ordinal
+        )
+
     def cleanup_steps(
         self, compatibility_coordinator: RateLimitCoordinator | None = None
     ) -> list[CleanupStep]:
@@ -698,6 +721,7 @@ class AdmissionRegistry:
                 errors.extend(scope_errors)
                 continue
             self._scope_entries.pop(key, None)
+            self._retired_states.append(state)
         if not errors:
             self._strategy_entries.clear()
             return

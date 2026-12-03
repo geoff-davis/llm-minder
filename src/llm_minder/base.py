@@ -39,7 +39,7 @@ from ._internal.cleanup import (
 )
 from ._internal.input_validation import validate_strategy
 from .provider_output import ProviderOutputViews
-from .strategies.errors import BatchAdmissionClosedError, LLMMinderError
+from .strategies.errors import BatchAdmissionClosedError, LLMMinderError, ProviderLimit
 
 # Conditional imports for type checking
 if TYPE_CHECKING:
@@ -597,6 +597,9 @@ class BatchResult(Generic[TOutput, TContext]):
     # execution surfaces (process_all / process_prompts). None for batches
     # assembled by hand or restored from records created before v0.20.
     wall_time_seconds: float | None = None
+    # Provider-reported rate limits seen during the run, latest per scope (#334).
+    # Provisional; empty for batches assembled by hand or restored from records.
+    provider_limits: tuple[ProviderLimit, ...] = ()
 
     def __post_init__(self) -> None:
         """Calculate summary statistics from results."""
@@ -919,6 +922,7 @@ class BatchResult(Generic[TOutput, TContext]):
             results=ordered,
             termination=self.termination,
             wall_time_seconds=self.wall_time_seconds,
+            provider_limits=self.provider_limits,
         )
 
     def to_dict(self, *, encoder: "ValueEncoder | None" = None) -> dict[str, Any]:
@@ -2165,7 +2169,12 @@ class BatchProcessor(ABC, Generic[TInput, TOutput, TContext]):
             results=results_snapshot,
             termination=self.termination,
             wall_time_seconds=wall_time,
+            provider_limits=self._provider_limits_snapshot(),
         )
+
+    def _provider_limits_snapshot(self) -> tuple[ProviderLimit, ...]:
+        """Provider-reported limits for the result; processors with scopes override."""
+        return ()
 
     @abstractmethod
     async def _worker(self, worker_id: int) -> None:

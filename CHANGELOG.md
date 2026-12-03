@@ -74,6 +74,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cooldown_source` (`"server"`, `"strategy"` or `"fallback"`). See
   [the cooldown trade-off](docs/choosing-your-limits.md#step-1-configure-a-probing-run)
   ([#335]).
+- Provider-reported rate limits: on a 429, the Gemini, OpenAI-family and Anthropic
+  classifiers record the limits the provider names (Gemini `QuotaFailure`
+  violations; `x-ratelimit-*` and `anthropic-ratelimit-*` headers) as
+  `ErrorInfo.provider_limits`, a tuple of the new `ProviderLimit`
+  (dimension, window, limit, remaining, reset seconds, source, quota id). The
+  latest per scope is available as `BatchResult.provider_limits`,
+  `get_stats()["provider_limits"]` and `LLMCallPool.provider_limits()`, and a new
+  or changed limit is logged once at INFO. Observation only; nothing acts on them.
+  Provisional. See
+  [what the provider tells you](docs/choosing-your-limits.md#what-the-provider-tells-you-about-its-limits)
+  ([#334]).
 
 ### Changed
 
@@ -102,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#314]: https://github.com/geoff-davis/llm-minder/issues/314
 [#315]: https://github.com/geoff-davis/llm-minder/issues/315
 [#331]: https://github.com/geoff-davis/llm-minder/issues/331
+[#334]: https://github.com/geoff-davis/llm-minder/issues/334
 [#335]: https://github.com/geoff-davis/llm-minder/issues/335
 [#379]: https://github.com/geoff-davis/llm-minder/issues/379
 [#384]: https://github.com/geoff-davis/llm-minder/issues/384
