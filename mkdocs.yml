@@ -103,6 +103,7 @@ nav:
     - Anthropic: ANTHROPIC_INTEGRATION.md
     - OpenRouter: OPENROUTER_INTEGRATION.md
   - Examples:
+    - All Examples: examples/index.md
     - Basic Usage: examples/basic.md
     - Custom Strategies: examples/custom-strategies.md
     - Advanced Patterns: examples/advanced.md

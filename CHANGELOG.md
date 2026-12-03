@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Chat-to-Responses translation as `OpenAIModel`. Native Responses input items and
   roles are kept, but a list with message types the translation rejects now raises
   `ValueError` instead of reaching the API.
+- `examples/example_gateway.py` is now `examples/example_call_pool.py`, named for the `LLMCallPool` it
+  demonstrates ([#347]).
 
 ### Fixed
 
@@ -109,12 +111,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the final flush or fsync failed. It now closes the file before reporting the error
   ([#403]).
 
+### Documentation
+
+- A new [examples index](docs/examples/index.md) lists every script in `examples/`, what it shows, the extra and
+  API key it needs, and which run without a key. A test fails when a script is missing from it ([#347]).
+
 [#318]: https://github.com/geoff-davis/llm-minder/issues/318
 [#314]: https://github.com/geoff-davis/llm-minder/issues/314
 [#315]: https://github.com/geoff-davis/llm-minder/issues/315
 [#331]: https://github.com/geoff-davis/llm-minder/issues/331
 [#334]: https://github.com/geoff-davis/llm-minder/issues/334
 [#335]: https://github.com/geoff-davis/llm-minder/issues/335
+[#347]: https://github.com/geoff-davis/llm-minder/issues/347
 [#379]: https://github.com/geoff-davis/llm-minder/issues/379
 [#384]: https://github.com/geoff-davis/llm-minder/issues/384
 [#403]: https://github.com/geoff-davis/llm-minder/issues/403

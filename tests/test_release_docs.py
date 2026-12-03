@@ -185,3 +185,37 @@ def test_every_migration_guide_is_in_the_index_and_nav() -> None:
             assert f"]({name})" in index, name
     # No migration guide is left at the top of docs/.
     assert not list((ROOT / "docs").glob("MIGRATION*.md"))
+
+
+EXAMPLES_DIR = ROOT / "examples"
+EXAMPLES_INDEX = ROOT / "docs" / "examples" / "index.md"
+
+
+def _example_scripts() -> set[str]:
+    return {path.name for path in EXAMPLES_DIR.glob("*.py") if path.name != "__init__.py"}
+
+
+def test_every_example_script_is_in_the_examples_index() -> None:
+    # #347: a new example must not be orphaned, and a renamed one must not leave a stale row.
+    text = EXAMPLES_INDEX.read_text(encoding="utf-8")
+    listed = set(re.findall(r"^\| \[`([\w.]+\.py)`\]\[", text, flags=re.MULTILINE))
+    linked = set(re.findall(r"blob/main/examples/([\w.]+\.py)$", text, flags=re.MULTILINE))
+    scripts = _example_scripts()
+    assert scripts - listed == set(), "examples missing from docs/examples/index.md"
+    assert listed - scripts == set(), "docs/examples/index.md lists scripts that do not exist"
+    assert linked == listed, "each listed script needs a link definition to the same file"
+
+
+def test_example_script_references_point_at_existing_files() -> None:
+    # CHANGELOG.md and docs/archive/ record history, so old names stay there.
+    pages = [ROOT / "README.md", EXAMPLES_DIR / "README.md", *(ROOT / "docs").rglob("*.md")]
+    pages += sorted(EXAMPLES_DIR.glob("*.py"))
+    scripts = _example_scripts()
+    stale = {
+        f"{page.relative_to(ROOT)}: {name}"
+        for page in pages
+        if not {"internal", "archive"} & set(page.relative_to(ROOT).parts)
+        for name in re.findall(r"examples/([\w.]+\.py)", page.read_text(encoding="utf-8"))
+        if name not in scripts
+    }
+    assert stale == set()
