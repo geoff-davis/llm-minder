@@ -13,7 +13,7 @@ disconnected client) simply frees its slot.
 
 Runs against MockAgent, so no API key is needed:
 
-    python examples/example_gateway.py
+    python examples/example_call_pool.py
 """
 
 import asyncio

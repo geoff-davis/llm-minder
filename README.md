@@ -441,13 +441,14 @@ Start with these runnable examples:
 - [Existing async application client, bounded streaming, and replay](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_callable_application.py)
 - [Production checkpoints and guardrails](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_production_resume.py)
 - [OpenAI batch processing](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_openai.py)
-- [Single calls and a shared call pool](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_gateway.py)
+- [Single calls and a shared call pool](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_call_pool.py)
 - [Validation-aware model escalation](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_smart_model_escalation.py)
 - [Custom embedding strategies](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_embeddings.py)
 
-The [examples directory](https://github.com/geoff-davis/llm-minder/tree/main/examples)
-also covers Gemini, DeepSeek, OpenRouter, Anthropic, LangChain, caching,
-grounding, and the benchmark.
+The [examples index](https://geoff-davis.github.io/llm-minder/examples/) lists every
+script, with the extras and API keys it needs: Gemini, DeepSeek, OpenRouter,
+Anthropic, LangChain, caching, grounding, the benchmark, and the ones that run
+without a key.
 
 ## Documentation
 
