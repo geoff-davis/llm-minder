@@ -39,6 +39,7 @@ RELEASES = {
     "v1_0": "1.0.0",
     "v1_0_1": "1.0.1",
     "v1_1": "1.1.0",
+    "v1_2": "1.2.0",
 }
 STORES = [
     (release, name, store)
@@ -97,9 +98,18 @@ def test_every_release_has_its_fixtures():
         "v1_0": 2,
         "v1_0_1": 2,
         "v1_1": 2,
+        "v1_2": 2,
     }
     for release, version in RELEASES.items():
         assert (FIXTURES / release / "VERSION").read_text().strip() == version
+    # Message-prompt stores exist from v1.2 (#315), in both formats.
+    message_counts = {
+        release: [r for r, _, _ in MESSAGE_STORES].count(release) for release in RELEASES
+    }
+    assert message_counts == {
+        release: 2 if tuple(map(int, version.split("."))) >= (1, 2, 0) else 0
+        for release, version in RELEASES.items()
+    }
 
 
 async def _resume(path: Path, store_type, resume: ResumePolicy):
