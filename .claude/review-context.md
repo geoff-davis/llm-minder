@@ -1,10 +1,10 @@
-# Review context: v1.2 development
+# Review context: v1.3 development
 
-v1.1.0 is released (2026-11-15). Paste this into background review prompts so they
+v1.2.0 is released (2026-12-03). Paste this into background review prompts so they
 don't re-report accepted trade-offs. Report new evidence rather than reopening the
 settled decisions below. Prune at each release.
 
-## Settled decisions (shipped in 1.0/1.1)
+## Settled decisions (shipped in 1.0 to 1.2)
 
 - The public API is frozen under `docs/stability.md`. New names start provisional;
   `scripts/api_snapshot.py` must not change unless a PR adds API on purpose.
@@ -31,8 +31,7 @@ settled decisions below. Prune at each release.
 
 ## Out of scope unless the PR says otherwise
 
-- The v1.2 milestone issues not being worked on in the PR under review.
-- Unscheduled: #338 (JSONL store memory), #340 (batch vs caching cost estimator).
+- Open roadmap issues (tracker #330) not being worked on in the PR under review.
 - Multi-process coordination, persistent queues and provider batch APIs
   (`AGENTS.md`, "Out of scope by design").
 
