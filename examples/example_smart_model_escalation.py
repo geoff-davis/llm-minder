@@ -132,10 +132,13 @@ class SmartModelEscalationStrategy(LLMCallStrategy[PersonData]):
                     f"(total validation failures: {failures})"
                 )
         else:
-            # Network/rate limit error - don't escalate
+            # Not a validation error: don't escalate. The error classifier decides whether to retry
+            # (a 429 or network error retries the same model; a bad API key stops the item).
             error_type = type(exception).__name__
             if self.verbose:
-                print(f"  ⚠️  {error_type} on attempt {attempt} (will retry same model)")
+                print(
+                    f"  ⚠️  {error_type} on attempt {attempt} (not a validation error; no escalation)"
+                )
 
     async def execute(
         self, prompt: str, attempt: int, timeout: float, state: RetryState | None = None
