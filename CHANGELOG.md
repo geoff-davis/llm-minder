@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
 ### Added
 
 - A read-only store-inspection CLI, `llm-minder` (also `python -m llm_minder`), for JSONL and SQLite
@@ -3283,7 +3285,8 @@ See **[Migration Guide](docs/archive/MIGRATION_V0_1.md)** for complete upgrade i
 [#122]: https://github.com/geoff-davis/async-batch-llm/issues/122
 [#125]: https://github.com/geoff-davis/async-batch-llm/issues/125
 
-[Unreleased]: https://github.com/geoff-davis/llm-minder/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/geoff-davis/llm-minder/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/geoff-davis/llm-minder/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/geoff-davis/llm-minder/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/geoff-davis/llm-minder/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/geoff-davis/llm-minder/compare/v1.0.0rc2...v1.0.0
