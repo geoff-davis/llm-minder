@@ -38,6 +38,7 @@ need only the core package plus the optional progress extra.
 `llm()` constructs a tested built-in strategy. `concurrency=` aligns workers,
 provider admission, and the connection pool when the model supports resizing.
 
+<!-- doc-snippet: run -->
 ```python
 import asyncio
 from llm_minder import llm, process_prompts
@@ -63,6 +64,7 @@ provider's normal environment variable.
 Every accepted item receives one terminal `WorkItemResult`; failures are data,
 not exception objects mixed into an output list.
 
+<!-- doc-snippet: run -->
 ```python
 for result in batch.results:
     if result.success:
@@ -83,6 +85,7 @@ more useful.
 `BatchResult.summary()` reports terminal counts, retries, current-run token
 usage, wall time, timing percentiles, and failure categories:
 
+<!-- doc-snippet: run -->
 ```python
 print(batch.summary())
 ```
@@ -92,7 +95,10 @@ separated from current-run consumption in the summary.
 
 ## 5. Add progress
 
+<!-- doc-snippet: run -->
 ```python
+from llm_minder import process_prompts
+
 batch = await process_prompts(
     strategy,
     prompts,
@@ -110,7 +116,11 @@ coalesced logging fallback is used.
 A custom callback still receives every completed item and retains the existing
 timeout/thread behavior:
 
+<!-- doc-snippet: run -->
 ```python
+from llm_minder import process_prompts
+
+
 def on_progress(completed: int, total: int, item_id: str) -> None:
     metrics.gauge("batch.completed", completed)
 
@@ -122,8 +132,9 @@ count, not the bundled terminal refresh cadence.
 
 ## 6. Add checkpoint and resume
 
+<!-- doc-snippet: run -->
 ```python
-from llm_minder import JsonlArtifactStore, ResumePolicy
+from llm_minder import JsonlArtifactStore, ResumePolicy, process_prompts
 
 store = JsonlArtifactStore("runs/summaries.jsonl")
 batch = await process_prompts(
@@ -147,6 +158,7 @@ function.
 
 Use `process_stream()` when the source is lazy or the result set is large:
 
+<!-- doc-snippet: run -->
 ```python
 from collections.abc import AsyncIterator
 from llm_minder import ProcessorConfig, process_stream
@@ -177,6 +189,7 @@ final `BatchResult`.
 `CallableStrategy` adapts an async operation to the same `ItemExecutor` used by
 built-in strategies:
 
+<!-- doc-snippet: run -->
 ```python
 from llm_minder import ArtifactIdentity, CallOutcome, CallableStrategy
 
