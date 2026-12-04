@@ -48,6 +48,7 @@ from llm_minder import (
     RetryState,
     TokenUsage,
 )
+from llm_minder.classifiers import GeminiErrorClassifier
 from llm_minder.core import RetryConfig
 from llm_minder.llm_strategies import LLMCallStrategy
 
@@ -58,12 +59,21 @@ class PersonData(BaseModel):
     """Strict schema for person information."""
 
     name: Annotated[str, Field(min_length=2, description="Full name")]
-    age: Annotated[int, Field(gt=0, lt=150, description="Age in years")]
+    age: Annotated[int, Field(ge=1, le=149, description="Age in years")]
     email: Annotated[
         str,
         Field(pattern=r"^[\w\.-]+@[\w\.-]+\.\w+$", description="Valid email address"),
     ]
-    phone: Annotated[str, Field(pattern=r"^\+?1?\d{10,14}$", description="Phone number")]
+    # Optional, so a model can say "not in the text" instead of inventing digits to pass the
+    # pattern.
+    phone: Annotated[
+        Annotated[str, Field(pattern=r"^\+?1?\d{10,14}$")] | None,
+        Field(
+            description=(
+                "Phone number with area code, digits only; null if the text has no full number"
+            )
+        ),
+    ] = None
 
 
 # ============================================================================
@@ -194,9 +204,11 @@ class SmartModelEscalationStrategy(LLMCallStrategy[PersonData]):
         except ImportError:
             pass
 
-        # Check error message for validation patterns
+        # Check error message for validation patterns. Not "invalid": provider errors such as
+        # "400 INVALID_ARGUMENT ... API key not valid" contain it, and a bigger model won't fix
+        # those.
         error_str = str(error).lower()
-        validation_patterns = ("validation", "parsing", "schema", "invalid")
+        validation_patterns = ("validation", "parsing", "schema")
         return any(pattern in error_str for pattern in validation_patterns)
 
 
@@ -282,7 +294,9 @@ async def example_smart_escalation():
     Phone: call me at 555.123.4567
     """
 
-    async with ParallelBatchProcessor[str, PersonData, None](config=config) as processor:
+    async with ParallelBatchProcessor[str, PersonData, None](
+        config=config, error_classifier=GeminiErrorClassifier()
+    ) as processor:
         strategy = SmartModelEscalationStrategy(client=client, verbose=True)
         await processor.add_work(
             LLMWorkItem(
@@ -323,6 +337,7 @@ async def example_comparison():
 
     # Mix of validation issues and potential network simulation
     test_texts = [
+        # No area code: the right answer is phone=None, which no model needs to escalate for.
         """Bob Johnson, age 32, bob@email.com, 555-1234""",
         """Alice Williams, mid-40s, alice@company.example.com, +1-415-555-9876""",
     ]
@@ -330,7 +345,9 @@ async def example_comparison():
     # Test smart escalation
     print("Testing Smart Escalation (validation errors only):")
     smart_strategy = SmartModelEscalationStrategy(client=client, verbose=False)
-    async with ParallelBatchProcessor[str, PersonData, None](config=config) as processor:
+    async with ParallelBatchProcessor[str, PersonData, None](
+        config=config, error_classifier=GeminiErrorClassifier()
+    ) as processor:
         for i, text in enumerate(test_texts):
             await processor.add_work(
                 LLMWorkItem(
@@ -347,7 +364,9 @@ async def example_comparison():
     # Test blind escalation
     print("Testing Blind Escalation (always escalate):")
     blind_strategy = BlindEscalationStrategy(client=client, verbose=False)
-    async with ParallelBatchProcessor[str, PersonData, None](config=config) as processor:
+    async with ParallelBatchProcessor[str, PersonData, None](
+        config=config, error_classifier=GeminiErrorClassifier()
+    ) as processor:
         for i, text in enumerate(test_texts):
             await processor.add_work(
                 LLMWorkItem(
