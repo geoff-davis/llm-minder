@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `examples/example_smart_model_escalation.py` runs again and escalates only when a bigger model can help
+  ([#415]). Its `age` bounds no longer produce `exclusiveMinimum`/`exclusiveMaximum`, which current
+  `google-genai` rejects before any request is sent; `phone` is optional, so an input with no area code needs
+  no invented digits; and a provider error containing "invalid" (such as a bad API key) is no longer counted as
+  a validation failure. The example now passes `GeminiErrorClassifier`.
+
+[#415]: https://github.com/geoff-davis/llm-minder/issues/415
+
 ## [1.2.0] - 2026-12-03
 
 ### Added
