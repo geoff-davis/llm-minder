@@ -16,6 +16,10 @@ Opt-outs: put ``<!-- doc-snippet: skip -->`` on its own line directly
 above a fence to exclude that block. Historical docs (``docs/archive/``,
 migration guides) are syntax-checked only — they intentionally show old
 APIs.
+
+Nothing here runs a snippet. ``<!-- doc-snippet: run -->`` above a fence
+also executes it, against ``FakeStrategy``; see
+``tests/test_doc_snippets_run.py``.
 """
 
 from __future__ import annotations
@@ -52,6 +56,8 @@ HISTORICAL_PARTS = ("docs/migration/",)
 HISTORICAL_NAMES = re.compile(r"MIGRATION_V\d")
 
 SKIP_MARKER = "<!-- doc-snippet: skip -->"
+# Executed by tests/test_doc_snippets_run.py (#320).
+RUN_MARKER = "<!-- doc-snippet: run -->"
 
 FENCE_RE = re.compile(r"^```python\s*$")
 FENCE_END_RE = re.compile(r"^```\s*$")
@@ -74,6 +80,7 @@ class Snippet:
     path: Path
     line: int  # 1-indexed line of the opening fence
     source: str
+    run: bool = False  # marked with RUN_MARKER
 
     @property
     def label(self) -> str:
@@ -91,13 +98,14 @@ def extract_snippets(path: Path) -> list[Snippet]:
     i = 0
     while i < len(lines):
         if FENCE_RE.match(lines[i]):
-            skipped = i > 0 and lines[i - 1].strip() == SKIP_MARKER
+            marker = lines[i - 1].strip() if i > 0 else ""
             start = i + 1
             j = start
             while j < len(lines) and not FENCE_END_RE.match(lines[j]):
                 j += 1
-            if not skipped:
-                snippets.append(Snippet(path, i + 1, "\n".join(lines[start:j])))
+            if marker != SKIP_MARKER:
+                source = "\n".join(lines[start:j])
+                snippets.append(Snippet(path, i + 1, source, run=marker == RUN_MARKER))
             i = j
         i += 1
     return snippets

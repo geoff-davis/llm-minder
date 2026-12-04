@@ -120,8 +120,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the classifiers' `classify` and the strategies' `recommended_error_classifier` now show their base method's
   docstring through the `griffe-inherited-docstrings` extension. A test fails on a public name with no docstring of
   its own or inherited ([#346]).
+- Every Python snippet in the README, Getting Started and Testing pages now runs in the test suite, against
+  `FakeStrategy` with no network or API key. A snippet marked `<!-- doc-snippet: run -->` is executed, and a
+  failure names its page and line. Those snippets now import what they use, so each runs when copied on its own
+  ([#320]).
 
 [#318]: https://github.com/geoff-davis/llm-minder/issues/318
+[#320]: https://github.com/geoff-davis/llm-minder/issues/320
 [#314]: https://github.com/geoff-davis/llm-minder/issues/314
 [#315]: https://github.com/geoff-davis/llm-minder/issues/315
 [#331]: https://github.com/geoff-davis/llm-minder/issues/331

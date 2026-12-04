@@ -99,6 +99,8 @@ it selects the `integration` tests, which make paid API calls when keys are set.
 - `tests/test_doc_examples.py` parses every fenced Python block in `README.md`, this file, `examples/README.md`
   and `docs/`, resolves `llm_minder` imports and compares overridden hook signatures with the live base classes.
   It does not run the snippets. Opt a block out with `<!-- doc-snippet: skip -->` above the fence.
+  `<!-- doc-snippet: run -->` above a fence also executes the block against `FakeStrategy`
+  (`tests/test_doc_snippets_run.py`).
 - `tests/test_legacy_fixtures.py` checks that artifacts written by earlier releases still read and replay. Each
   release adds one fixture with `scripts/write_legacy_fixtures.py` (see `/release-prep`).
 - `tests/test_stability_page.py` requires every `__all__` name to be classified on `docs/stability.md`;
