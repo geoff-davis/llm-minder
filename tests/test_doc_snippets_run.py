@@ -100,6 +100,7 @@ async def _database_prompt_source() -> AsyncIterator[tuple[str, str]]:
 async def _namespace() -> dict[str, Any]:
     """The names the docs assume the reader already has."""
     strategy = _fake_strategy()
+    identity = ArtifactIdentity(provider="openai", model="gpt-6-luna", prompt_version="doc-v1")
     prompts = ["Summarize document A", "Summarize document B", "Summarize document C"]
     saved: list[Any] = []
 
@@ -109,6 +110,7 @@ async def _namespace() -> dict[str, Any]:
     return {
         "__name__": "__doc_snippet__",
         "strategy": strategy,
+        "identity": identity,
         "prompts": prompts,
         "config": ProcessorConfig(concurrency=4),
         "batch": await process_prompts(strategy, prompts),
@@ -167,6 +169,8 @@ def run_snippet(snippet: Snippet, monkeypatch: pytest.MonkeyPatch, workdir: Path
         asyncio.run(result)
 
 
+# Each snippet finishes in milliseconds; a hang fails under the snippet's own label.
+@pytest.mark.timeout(10)
 @pytest.mark.parametrize("snippet", RUN_SNIPPETS, ids=lambda s: s.label)
 def test_doc_snippet_runs(
     snippet: Snippet, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -174,18 +178,18 @@ def test_doc_snippet_runs(
     run_snippet(snippet, monkeypatch, tmp_path)
 
 
-def test_run_markers_sit_on_python_fences() -> None:
-    """A run marker anywhere but directly above a python fence would silently run nothing."""
-    misplaced = []
-    for path in DOC_FILES:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for n, line in enumerate(lines):
-            if line.strip() != RUN_MARKER:
-                continue
-            following = lines[n + 1] if n + 1 < len(lines) else ""
-            if following.strip() != "```python":
-                misplaced.append(f"{path.relative_to(REPO_ROOT)}:{n + 1}")
-    assert not misplaced, f"{RUN_MARKER} must be directly above a ```python fence: {misplaced}"
+def run_marker_mismatches(path: Path) -> list[str]:
+    """Run markers that do not sit directly above a collected run snippet, and the reverse."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    markers = {n + 1 for n, line in enumerate(lines) if line.strip() == RUN_MARKER}
+    collected = {s.line - 1 for s in extract_snippets(path) if s.run}
+    return [f"{path.relative_to(REPO_ROOT)}:{n}" for n in sorted(markers ^ collected)]
+
+
+def test_every_run_marker_maps_to_a_collected_snippet() -> None:
+    """A marker the extractor does not collect would silently run nothing."""
+    mismatched = [label for path in DOC_FILES for label in run_marker_mismatches(path)]
+    assert not mismatched, f"{RUN_MARKER} must sit directly above a ```python fence: {mismatched}"
 
 
 def test_starting_documents_are_marked() -> None:
@@ -222,3 +226,32 @@ def test_snippets_cannot_open_connections(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setattr("tests.test_doc_snippets_run.REPO_ROOT", tmp_path)
     with pytest.raises(OSError, match="must not open network connections"):
         run_snippet(snippet, monkeypatch, tmp_path)
+
+
+def test_indented_marked_fence_is_collected_and_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A fence inside a list item (README's SQLite example) is collected, dedented and run."""
+    doc = tmp_path / "doc.md"
+    doc.write_text(
+        f"- A list item:\n\n  {RUN_MARKER}\n  ```python\n  from llm_minder import process_prompts\n\n"
+        "  if True:\n      raise LookupError('ran')\n  ```\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tests.test_doc_snippets_run.REPO_ROOT", tmp_path)
+    assert run_marker_mismatches(doc) == []
+    (snippet,) = extract_snippets(doc)
+    assert snippet.run and snippet.line == 4
+    assert snippet.source.startswith("from llm_minder import process_prompts")
+    with pytest.raises(LookupError) as excinfo:
+        run_snippet(snippet, monkeypatch, tmp_path)
+    assert excinfo.traceback[-1].lineno + 1 == 8
+
+
+def test_marker_without_a_collected_fence_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc = tmp_path / "doc.md"
+    doc.write_text(f"{RUN_MARKER}\n\n```python\npass\n```\n", encoding="utf-8")
+    monkeypatch.setattr("tests.test_doc_snippets_run.REPO_ROOT", tmp_path)
+    assert run_marker_mismatches(doc) == ["doc.md:1"]

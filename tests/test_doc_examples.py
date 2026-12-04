@@ -59,8 +59,9 @@ SKIP_MARKER = "<!-- doc-snippet: skip -->"
 # Executed by tests/test_doc_snippets_run.py (#320).
 RUN_MARKER = "<!-- doc-snippet: run -->"
 
-FENCE_RE = re.compile(r"^```python\s*$")
-FENCE_END_RE = re.compile(r"^```\s*$")
+# Fences may be indented (inside a list item); the block is dedented by the fence's indent.
+FENCE_RE = re.compile(r"^(?P<indent>[ \t]*)```python\s*$")
+FENCE_END_RE = re.compile(r"^[ \t]*```\s*$")
 
 # Framework hook contracts: {base-class name fragment: (base class, hook names)}.
 # A doc class subclassing a base (matched by name in its bases list) must
@@ -97,14 +98,17 @@ def extract_snippets(path: Path) -> list[Snippet]:
     lines = path.read_text(encoding="utf-8").splitlines()
     i = 0
     while i < len(lines):
-        if FENCE_RE.match(lines[i]):
+        fence = FENCE_RE.match(lines[i])
+        if fence:
+            indent = fence["indent"]
             marker = lines[i - 1].strip() if i > 0 else ""
             start = i + 1
             j = start
             while j < len(lines) and not FENCE_END_RE.match(lines[j]):
                 j += 1
             if marker != SKIP_MARKER:
-                source = "\n".join(lines[start:j])
+                body = [line.removeprefix(indent) for line in lines[start:j]]
+                source = "\n".join(body)
                 snippets.append(Snippet(path, i + 1, source, run=marker == RUN_MARKER))
             i = j
         i += 1

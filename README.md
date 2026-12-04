@@ -344,7 +344,7 @@ What to know before relying on it:
   items, also use the indexed SQLite backend: same records, same replay rules, no
   history decode on reopen. Pass the same `identity`:
 
-<!-- doc-snippet: run -->
+  <!-- doc-snippet: run -->
   ```python
   from llm_minder import SqliteArtifactStore
 
