@@ -1,6 +1,7 @@
 """Processing strategies."""
 
 from .errors import (
+    AdmissionRefused,
     AsyncBatchLLMError,
     BatchAbortedError,
     BatchAdmissionClosedError,
@@ -14,6 +15,7 @@ from .errors import (
     ItemDeadlineExceeded,
     LLMMinderError,
     MiddlewareContractError,
+    ProviderLimit,
     ProviderResponseError,
     QuotaScopeError,
     RateLimitRetriesExceeded,
@@ -32,6 +34,7 @@ from .rate_limit import (
 )
 
 __all__ = [
+    "AdmissionRefused",
     "AsyncBatchLLMError",
     "LLMMinderError",
     "BatchAbortedError",
@@ -40,6 +43,7 @@ __all__ = [
     "BatchDeadlineExceeded",
     "ErrorClassifier",
     "ErrorInfo",
+    "ProviderLimit",
     "DefaultErrorClassifier",
     "EmptyResponseError",
     "TruncatedResponseError",

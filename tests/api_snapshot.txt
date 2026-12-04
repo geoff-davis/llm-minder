@@ -4,6 +4,7 @@
 class AbortMode(str, Enum)
     DRAIN_ACTIVE = 'drain_active'
     CANCEL_ACTIVE = 'cancel_active'
+class AdmissionRefused(BatchAbortedError)
 class AnthropicErrorClassifier(ErrorClassifier)
     def classify(self, exception: Exception) -> ErrorInfo
 class AnthropicModel
@@ -47,6 +48,18 @@ class ArtifactStore(Protocol)
     async def lookup(self, work_item: LLMWorkItem[Any, Any, Any], prepared_item: Any, policy: ResumePolicy) -> WorkItemResult[Any, Any] | None
     async def prepare_item(self, work_item: LLMWorkItem[Any, Any, Any]) -> Any
 AsyncBatchLLMError = LLMMinderError
+class AttemptAdmission(Protocol)
+    def admit(self, request: AttemptRequest) -> object
+    def settle(self, ticket: object, usage: TokenUsage | None, success: bool) -> None
+class AttemptRequest
+    field item_id: str
+    field attempt: int
+    field try_number: int
+    field strategy: LLMCallStrategy[Any]
+    field prompt: str
+    field messages: Sequence[Mapping[str, Any]] | None
+    field generation_config: Mapping[str, Any] | None
+    __init__(self, item_id: str, attempt: int, try_number: int, strategy: LLMCallStrategy[Any], prompt: str, messages: Sequence[Mapping[str, Any]] | None, generation_config: Mapping[str, Any] | None) -> None
 class AttemptTiming
     field attempt: int
     field try_number: int
@@ -101,7 +114,8 @@ class BatchResult(Generic)
     field total_cache_write_tokens: int (init=False) = 0
     field termination: BatchTermination = <factory: BatchTermination(kind='completed', reason=None, error_category=None, triggering_item_id=None)>
     field wall_time_seconds: float | None = None
-    __init__(self, results: list[WorkItemResult[~TOutput, ~TContext]], termination: BatchTermination = <factory>, wall_time_seconds: float | None = None) -> None
+    field provider_limits: tuple[ProviderLimit, ...] = ()
+    __init__(self, results: list[WorkItemResult[~TOutput, ~TContext]], termination: BatchTermination = <factory>, wall_time_seconds: float | None = None, provider_limits: tuple[ProviderLimit, ...] = ()) -> None
     def by_id(self) -> dict[str, WorkItemResult[~TOutput, ~TContext]]
     property cache_hit_rate -> float
     def effective_input_tokens(self, cached_token_rate: float, *, cache_write_rate: float | None = None) -> int
@@ -119,11 +133,11 @@ class BatchResult(Generic)
     def to_json(self, *, encoder: ValueEncoder | None = None, indent: int | None = 2) -> str
     def to_jsonl(self, path: str | Path, *, encoder: ValueEncoder | None = None) -> None
 class BatchTermination
-    field kind: Literal['completed', 'batch_timeout', 'fail_fast', 'budget_exceeded', 'artifact_error'] = 'completed'
+    field kind: Literal['completed', 'batch_timeout', 'fail_fast', 'budget_exceeded', 'admission_refused', 'artifact_error'] = 'completed'
     field reason: str | None = None
     field error_category: str | None = None
     field triggering_item_id: str | None = None
-    __init__(self, kind: Literal['completed', 'batch_timeout', 'fail_fast', 'budget_exceeded', 'artifact_error'] = 'completed', reason: str | None = None, error_category: str | None = None, triggering_item_id: str | None = None) -> None
+    __init__(self, kind: Literal['completed', 'batch_timeout', 'fail_fast', 'budget_exceeded', 'admission_refused', 'artifact_error'] = 'completed', reason: str | None = None, error_category: str | None = None, triggering_item_id: str | None = None) -> None
 class CacheFloorBreach
     field group: str | None
     field window_hit_rate: float | None
@@ -246,6 +260,7 @@ class ErrorCategory(_StrValueEnum)
     BATCH_DEADLINE_EXCEEDED = 'batch_deadline_exceeded'
     BATCH_ABORTED = 'batch_aborted'
     BATCH_BUDGET_EXCEEDED = 'batch_budget_exceeded'
+    BATCH_ADMISSION_REFUSED = 'batch_admission_refused'
     CACHE_HIT_RATE_BELOW_FLOOR = 'cache_hit_rate_below_floor'
     TOKEN_ESTIMATOR_REQUIRED = 'token_estimator_required'
     TOKEN_ESTIMATION_ERROR = 'token_estimation_error'
@@ -264,7 +279,8 @@ class ErrorInfo
     field error_category: str
     field suggested_wait: float | None = None
     field hint: str | None = None
-    __init__(self, is_retryable: bool, is_rate_limit: bool, is_timeout: bool, error_category: str, suggested_wait: float | None = None, hint: str | None = None) -> None
+    field provider_limits: tuple[ProviderLimit, ...] (kw_only) = ()
+    __init__(self, is_retryable: bool, is_rate_limit: bool, is_timeout: bool, error_category: str, suggested_wait: float | None = None, hint: str | None = None, *, provider_limits: tuple[ProviderLimit, ...] = ()) -> None
 class ExponentialBackoffStrategy(RateLimitStrategy)
     __init__(self, initial_cooldown: float = 300.0, max_cooldown: float = 600.0, backoff_multiplier: float = 1.5, slow_start_items: int = 50, slow_start_initial_delay: float = 2.0, slow_start_final_delay: float = 0.1)
     async def on_rate_limit(self, worker_id: int, consecutive_limit_count: int) -> float
@@ -337,7 +353,8 @@ class GuardrailConfig
     field max_provider_calls: int | None (kw_only) = None
     field min_cache_hit_rate: float | None (kw_only) = None
     field cache_hit_window: int (kw_only) = 50
-    __init__(self, *, total_timeout_per_item: float | None = None, batch_timeout: float | None = None, abort_on_error_categories: frozenset[str] = <factory>, abort_mode: AbortMode = <AbortMode.DRAIN_ACTIVE: 'drain_active'>, max_total_tokens: int | None = None, max_total_cost: float | None = None, cost_function: Callable[[AttemptUsage], float] | None = None, max_provider_calls: int | None = None, min_cache_hit_rate: float | None = None, cache_hit_window: int = 50) -> None
+    field admission: AttemptAdmission | None (kw_only) = None
+    __init__(self, *, total_timeout_per_item: float | None = None, batch_timeout: float | None = None, abort_on_error_categories: frozenset[str] = <factory>, abort_mode: AbortMode = <AbortMode.DRAIN_ACTIVE: 'drain_active'>, max_total_tokens: int | None = None, max_total_cost: float | None = None, cost_function: Callable[[AttemptUsage], float] | None = None, max_provider_calls: int | None = None, min_cache_hit_rate: float | None = None, cache_hit_window: int = 50, admission: AttemptAdmission | None = None) -> None
     property budget_configured -> bool
     def validate(self) -> None
 class ItemDeadlineExceeded(TimeoutError, LLMMinderError)
@@ -358,6 +375,7 @@ class LLMCallPool(Generic)
     def cache_stats(self) -> dict[str, Any]
     property cache_tracker -> CacheGroupTracker
     def describe_limits(self) -> EffectiveLimits
+    def provider_limits(self) -> list[dict[str, Any]]
     def reset_cache_stats(self) -> None
     def resume(self) -> BatchTermination | None
     async def submit(self, prompt: str | Sequence[Mapping[str, Any]], *, timeout: float | None = None) -> TOutput
@@ -537,7 +555,7 @@ class ProcessorConfig
     field post_processor_timeout: float (kw_only) = 90.0
     field concurrent_post_processing: bool (kw_only) = False
     field retry: RetryConfig (kw_only) = <factory: RetryConfig(max_attempts=3, initial_wait=1.0, max_wait=60.0, exponential_base=2.0, jitter=True, max_rate_limit_retries=20)>
-    field rate_limit: RateLimitConfig (kw_only) = <factory: RateLimitConfig(cooldown_seconds=300.0, slow_start_items=50, slow_start_initial_delay=2.0, slow_start_final_delay=0.1, backoff_multiplier=1.5, max_cooldown_seconds=600.0)>
+    field rate_limit: RateLimitConfig (kw_only) = <factory: RateLimitConfig(cooldown_seconds=300.0, slow_start_items=50, slow_start_initial_delay=2.0, slow_start_final_delay=0.1, backoff_multiplier=1.5, max_cooldown_seconds=600.0, honor_server_retry_delay=False, min_cooldown_seconds=1.0)>
     field max_requests_per_minute: float | None (kw_only) = None
     field progress_interval: int (kw_only) = 10
     field progress_callback_timeout: float | None (kw_only) = 5.0
@@ -545,7 +563,7 @@ class ProcessorConfig
     field dry_run: bool (kw_only) = False
     field max_provider_concurrency: int | None (kw_only) = None
     field startup_ramp: StartupRampConfig | None (kw_only) = None
-    field guardrails: GuardrailConfig (kw_only) = <factory: GuardrailConfig(total_timeout_per_item=None, batch_timeout=None, abort_on_error_categories=frozenset(), abort_mode=<AbortMode.DRAIN_ACTIVE: 'drain_active'>, max_total_tokens=None, max_total_cost=None, cost_function=None, max_provider_calls=None, min_cache_hit_rate=None, cache_hit_window=50)>
+    field guardrails: GuardrailConfig (kw_only) = <factory: GuardrailConfig(total_timeout_per_item=None, batch_timeout=None, abort_on_error_categories=frozenset(), abort_mode=<AbortMode.DRAIN_ACTIVE: 'drain_active'>, max_total_tokens=None, max_total_cost=None, cost_function=None, max_provider_calls=None, min_cache_hit_rate=None, cache_hit_window=50, admission=None)>
     field attempt_timeout: float | None (kw_only) = None
     field concurrency: int | None (kw_only) = None
     field max_result_queue_size: int (kw_only) = 0
@@ -558,6 +576,16 @@ class ProcessorConfig
 class ProcessorObserver(ABC)
     async def on_event(self, event: ProcessingEvent, data: dict[str, Any]) -> None
 ProgressCallbackFunc: Callable[[int, int, str], Awaitable[None] | None]
+class ProviderLimit
+    field dimension: ProviderLimitDimension (kw_only)
+    field window: ProviderLimitWindow | None (kw_only)
+    field limit: float | None (kw_only) = None
+    field remaining: float | None (kw_only) = None
+    field reset_seconds: float | None (kw_only) = None
+    field source: str (kw_only)
+    field quota_id: str | None (kw_only) = None
+    __init__(self, *, dimension: ProviderLimitDimension, window: ProviderLimitWindow | None, limit: float | None = None, remaining: float | None = None, reset_seconds: float | None = None, source: str, quota_id: str | None = None) -> None
+    def to_dict(self) -> dict[str, Any]
 class ProviderResponseError(LLMMinderError)
     __init__(self, message: str, *, code: int | None = None, provider_error: Any = None, token_usage: TokenUsage | dict[str, int] | None = None)
 class PydanticAIErrorClassifier(OpenAIErrorClassifier)
@@ -584,7 +612,9 @@ class RateLimitConfig
     field slow_start_final_delay: float (kw_only) = 0.1
     field backoff_multiplier: float (kw_only) = 1.5
     field max_cooldown_seconds: float (kw_only) = 600.0
-    __init__(self, *, cooldown_seconds: float = 300.0, slow_start_items: int = 50, slow_start_initial_delay: float = 2.0, slow_start_final_delay: float = 0.1, backoff_multiplier: float = 1.5, max_cooldown_seconds: float = 600.0) -> None
+    field honor_server_retry_delay: bool (kw_only) = False
+    field min_cooldown_seconds: float (kw_only) = 1.0
+    __init__(self, *, cooldown_seconds: float = 300.0, slow_start_items: int = 50, slow_start_initial_delay: float = 2.0, slow_start_final_delay: float = 0.1, backoff_multiplier: float = 1.5, max_cooldown_seconds: float = 600.0, honor_server_retry_delay: bool = False, min_cooldown_seconds: float = 1.0) -> None
     def validate(self) -> None
 class RateLimitRetriesExceeded(LLMMinderError)
     __init__(self, message: str, *, item_id: str | None = None, rate_limit_retries: int | None = None)
@@ -726,7 +756,7 @@ event BATCH_ABORTED: {kind, reason, error_category, triggering_item_id, abort_mo
 event BATCH_COMPLETED: {processed, succeeded, failed, total, total_tokens, cached_input_tokens, total_admission_wait_seconds, max_admission_wait_seconds, total_quota_wait_seconds, max_quota_wait_seconds, quota_wait_p50/p95/p99_seconds, estimated_input_tokens, estimated_output_tokens, reserved_tokens, reported_reconciliation_tokens, refunded_tokens, underestimated_tokens, unknown_usage_attempts, known_zero_usage_attempts, token_estimation_failures, quota_scope_count, admission_wait_p50/p95/p99_seconds, execution_p50/p95/p99_seconds, structured_output_recoveries, structured_output_retries_avoided, structured_output_recovery_reasons, input_queue_high_water_mark, result_queue_high_water_mark, cache_groups, cache_groups_overflow, duration}
 event BATCH_STARTED: {total, max_workers, start_time}
 event COOLDOWN_ENDED: {duration, error?}
-event COOLDOWN_STARTED: {worker_id, duration, consecutive, quota_scope_id?, strategy_type?}
+event COOLDOWN_STARTED: {worker_id, duration, consecutive, cooldown_source, quota_scope_id?, strategy_type?}
 event ITEM_ADMITTED: {item_id, worker_id, attempt, wait_seconds, capacity, startup_ramp_wait_seconds}
 event ITEM_COMPLETED: {item_id, duration, tokens, admission_wait_seconds, structured_output_recovered, structured_output_recovery_reason, structured_output_retries_avoided}
 event ITEM_DEADLINE_EXCEEDED: {item_id}

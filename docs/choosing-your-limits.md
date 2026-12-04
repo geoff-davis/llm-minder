@@ -133,7 +133,37 @@ sends traffic back into a window that is still full, so it trips again. Repeated
 cooldowns grow by `backoff_multiplier` (1.5) up to `max_cooldown_seconds`. A
 retry delay the server sends (Gemini's `retryDelay`, an OpenAI-compatible
 `Retry-After`) can only lengthen a cooldown, never shorten it, and is itself
-capped at `max_cooldown_seconds`.
+capped at `max_cooldown_seconds`, unless you opt in to honoring it (below).
+
+**Honoring the server's retry delay.** With
+`RateLimitConfig(honor_server_retry_delay=True)`, a retry delay the provider
+sends sets the cooldown instead of only lengthening it: when Gemini says "retry
+in 7 s", every worker waits about 7.7 s, not the 300 s default. That makes
+touching the limit cheap, which is what a probe needs. The cooldown is the delay
+plus a margin of 0.5 s or 10%, whichever is larger, multiplied by
+`backoff_multiplier` for each consecutive rate limit and kept between
+`min_cooldown_seconds` (default 1 s) and `max_cooldown_seconds`. The escalation
+means a provider that keeps answering "retry in 1 s" while still refusing gets
+1.5 s, 2.25 s, 3.4 s and so on, not a tight loop; a successful call resets it.
+A rate limit without a retry delay still uses `cooldown_seconds` and its
+escalation. The `COOLDOWN_STARTED` event's `cooldown_source` says which applied.
+
+The slow-start ramp still runs after the cooldown, and after a 7-second
+cooldown it is most of the recovery time: with the defaults, the first 50
+items after a cooldown are delayed by 2 s down to 0.1 s each. It is what stops
+every worker retrying the moment the cooldown ends and tripping the limit
+again, so keep it, but consider a smaller `slow_start_items` when you honor
+server delays.
+
+```python
+from llm_minder import RateLimitConfig
+
+rate_limit = RateLimitConfig(
+    honor_server_retry_delay=True,
+    min_cooldown_seconds=2.0,
+    slow_start_items=10,
+)
+```
 
 ### Step 2: run it and record the first rate limit
 
@@ -341,6 +371,37 @@ with a token estimator if it's the tighter limit.
 - **The probe spends real quota.** Keep the sample small and run it at a quiet
   time, or it competes with production traffic and measures less than you have.
 
+### What the provider tells you about its limits
+
+When a 429 carries the provider's own limits, the classifier records them as
+`ProviderLimit` entries (provisional). After a run, read them from
+`BatchResult.provider_limits`, from `get_stats()["provider_limits"]` on a
+processor, or from `pool.provider_limits()` on an `LLMCallPool`. The last two
+are lists of dicts that add each entry's `quota_scope_id`:
+
+<!-- doc-snippet: skip -->
+```python
+result = await process_prompts(strategy, prompts, config=config)
+for limit in result.provider_limits:
+    print(limit.source, limit.dimension, limit.window, limit.limit, limit.remaining)
+```
+
+- **Gemini** reports `QuotaFailure` violations: the dimension and window come
+  from the `quotaId` (for example `GenerateRequestsPerMinutePerProjectPerModel`
+  is requests per minute) and `limit` from `quotaValue`. No `remaining` or reset.
+- **OpenAI-format headers** (`source="openai"`, also on OpenRouter, DeepSeek and
+  PydanticAI when the provider sends them): `x-ratelimit-limit-*`,
+  `x-ratelimit-remaining-*` and `x-ratelimit-reset-*` for requests and tokens.
+  The headers don't name a window, so `window` is `None`.
+- **Anthropic** headers: `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`.
+
+Each processor keeps the latest entry per scope, dimension, window and source,
+and logs one INFO line when a limit is first seen or changes. The limits are
+read only from 429 responses, so a run with no rate limit reports none, and
+`remaining` and `reset_seconds` describe the moment of that response.
+llm-minder does not act on them: use them to pick `max_requests_per_minute` and
+`max_tokens_per_minute` (step 4).
+
 ## The decision tree
 
 ```text
@@ -473,7 +534,9 @@ What happens on 429: one worker triggers a shared cooldown, everyone pauses,
 then traffic resumes through a slow-start ramp. Defaults are conservative
 (300s cooldown). For providers with short quota windows, start with
 `RateLimitConfig(cooldown_seconds=30.0, max_cooldown_seconds=300.0)` — the
-classifier honors a server-sent `Retry-After` as a floor regardless. If you
+classifier honors a server-sent `Retry-After` as a floor regardless, or as the
+cooldown itself with `honor_server_retry_delay=True` (see
+[the cooldown trade-off](#step-1-configure-a-probing-run)). If you
 see repeated consecutive cooldowns, your `concurrency` (step 1) is too high;
 fix the cause, not the cooldown. Cooldown precedes estimation and reservation,
 so paused work does not consume live quota state early.

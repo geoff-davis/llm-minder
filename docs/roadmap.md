@@ -18,6 +18,7 @@
 | v1.0.0 | First stable release, identical to rc2, and the start of the [API stability promise](stability.md). See the [migration guide](migration/v1.0.md). |
 | v1.0.1 | Bug fixes from a review of 1.0: abort events, deadline-expired checkpoint inputs, guardrail category validation, Responses tool schemas, and store crash recovery. |
 | v1.1.0 | Additive: `describe_limits()`/`gate_waits()`, a hard provider-call cap, retry jitter, google-genai 3.x, Prometheus label escaping, and a guide to finding unknown rate limits. |
+| v1.2.0 | Additive: a native Anthropic provider, structured message prompts, an attempt admission hook for hard caps, opt-in server retry delays, provider-reported rate limits, and a read-only store-inspection CLI. |
 
-Work planned after 1.1 (v1.2) is tracked in
+Work still open from the v1.2 plan is tracked in
 [#330](https://github.com/geoff-davis/llm-minder/issues/330).

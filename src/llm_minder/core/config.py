@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Literal
 from .._internal.input_validation import suggest_keyword_errors
 
 if TYPE_CHECKING:
+    from ..attempt_admission import AttemptAdmission
     from ..budget import AttemptUsage
     from ..token_estimation import TokenEstimator
 
@@ -119,6 +121,16 @@ class RateLimitConfig:
     # Cap on the exponentially-backed-off cooldown (cooldown_seconds *
     # backoff_multiplier^n never exceeds this).
     max_cooldown_seconds: float = _DEFAULT_MAX_COOLDOWN_SECONDS
+    # Opt-in (#335): when the provider's error carries a retry delay (Retry-After,
+    # Gemini RetryInfo), use it as the cooldown instead of only as a floor. The
+    # cooldown is the delay plus a margin of max(0.5s, 10%), multiplied by
+    # backoff_multiplier for each consecutive rate limit, and kept within
+    # [min_cooldown_seconds, max_cooldown_seconds]. Without a server delay the
+    # strategy's cooldown applies as usual.
+    honor_server_retry_delay: bool = False
+    # Lower bound on a cooldown taken from a server delay. Ignored unless
+    # honor_server_retry_delay is set; then it must not exceed max_cooldown_seconds.
+    min_cooldown_seconds: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate configuration on construction."""
@@ -180,6 +192,22 @@ class RateLimitConfig:
             )
         # No max_cooldown_seconds >= cooldown_seconds check here: __post_init__
         # lifts the cap unconditionally, so the invariant holds by construction.
+        if not isinstance(self.honor_server_retry_delay, bool):
+            raise ValueError(
+                f"honor_server_retry_delay must be a bool (got {self.honor_server_retry_delay!r})"
+            )
+        _validate_number(self.min_cooldown_seconds, name="min_cooldown_seconds")
+        if self.min_cooldown_seconds < 0:
+            raise ValueError(f"min_cooldown_seconds must be >= 0 (got {self.min_cooldown_seconds})")
+        # Checked after __post_init__'s lift of the cap, and never lifted itself: a
+        # minimum above the cap is a contradiction, not a value to adjust. Only with
+        # the option on, where the minimum applies; otherwise a config with a small
+        # cap (cooldown_seconds=0, max_cooldown_seconds=0) would start failing.
+        if self.honor_server_retry_delay and self.min_cooldown_seconds > self.max_cooldown_seconds:
+            raise ValueError(
+                f"min_cooldown_seconds ({self.min_cooldown_seconds}) must be <= "
+                f"max_cooldown_seconds ({self.max_cooldown_seconds})."
+            )
         if self.slow_start_final_delay < 0:
             raise ValueError(
                 f"slow_start_final_delay must be >= 0 (got {self.slow_start_final_delay})."
@@ -200,6 +228,7 @@ class StartupRampConfig:
         self.validate()
 
     def validate(self) -> None:
+        """Validate startup ramp configuration (run on construction); raises ``ValueError``."""
         for name in ("initial_concurrency", "concurrency_step", "max_concurrency"):
             if getattr(self, name) is not None:
                 _validate_number(getattr(self, name), name=name, integer=True)
@@ -252,6 +281,15 @@ class GuardrailConfig:
     same way a token or cost cap does. A run whose items all finish within the cap
     completes normally. Processor runs only, like budgets.
 
+    ``admission`` (provisional) is an :class:`~llm_minder.AttemptAdmission` hook:
+    an object whose synchronous ``admit(request)`` is called immediately before
+    each provider attempt, after every other gate and the ``max_provider_calls``
+    check, and whose ``settle(ticket, usage, success)`` is called exactly once for
+    each admitted attempt. Raising :class:`~llm_minder.AdmissionRefused` from
+    ``admit`` (or any other exception from ``admit`` or ``settle``) stops the run
+    as ``admission_refused``; unfinished items end ``batch_admission_refused``.
+    Processor runs only, like budgets.
+
     ``min_cache_hit_rate`` (provisional) stops the run when a cache group's hit
     rate falls below it. Each provider attempt that returns a result is counted
     under the ``cache_group`` in its metadata; the rate is cached over input
@@ -273,12 +311,17 @@ class GuardrailConfig:
     max_provider_calls: int | None = None
     min_cache_hit_rate: float | None = None
     cache_hit_window: int = 50
+    admission: AttemptAdmission | None = None
 
     def __post_init__(self) -> None:
         self.abort_mode = AbortMode(self.abort_mode)
         self.validate()
 
     def validate(self) -> None:
+        """Validate guardrail configuration (run on construction).
+
+        Raises ``ValueError``, or ``TypeError`` for a value of the wrong type.
+        """
         for name, value in (
             ("total_timeout_per_item", self.total_timeout_per_item),
             ("batch_timeout", self.batch_timeout),
@@ -324,6 +367,21 @@ class GuardrailConfig:
                 "max_provider_calls must be a positive int or None "
                 f"(got {self.max_provider_calls!r})"
             )
+        if self.admission is not None:
+            for method in ("admit", "settle"):
+                hook = getattr(self.admission, method, None)
+                if not callable(hook):
+                    raise ValueError(
+                        "admission must be an AttemptAdmission with callable admit() and "
+                        f"settle() methods or None (got {self.admission!r}, which has no "
+                        f"callable {method}())"
+                    )
+                if inspect.iscoroutinefunction(hook):
+                    raise ValueError(
+                        f"admission.{method}() must be synchronous (a plain def, not "
+                        "async def): it runs on the event loop with no await between the "
+                        "check and the provider call"
+                    )
         if self.cost_function is not None and not callable(self.cost_function):
             raise ValueError("cost_function must be callable or None")
         if self.max_total_cost is not None and self.cost_function is None:

@@ -68,9 +68,11 @@ it selects the `integration` tests, which make paid API calls when keys are set.
 
 ## Commits and pull requests
 
-- Hooks run on every commit (ruff, mypy, whitespace, YAML/TOML, markdownlint, no commits to `main`) and
-  `check-branch-fresh` on every push. Run them on everything with `uv run prek run --all-files`. Do not use
-  `--no-verify`.
+- Hooks run on every commit (ruff, mypy and ty at the versions in `uv.lock`; `uv lock --check`; whitespace,
+  YAML/TOML; markdownlint at the version in `package-lock.json`, skipped with a message when `node_modules` is
+  absent; no commits to `main`) and `check-branch-fresh` on every push. Ruff and mypy are local hooks, so there is
+  no hook `rev` to keep in step with the lockfile. Run them on everything with `uv run prek run --all-files`. Do
+  not use `--no-verify`.
 - `make ci` must pass before requesting review.
 - Commit subjects are short and imperative (`Add on_error retry callback`), with a focused scope. Record breaking
   behavior in `CHANGELOG.md`.
@@ -93,10 +95,12 @@ it selects the `integration` tests, which make paid API calls when keys are set.
 - Any test that triggers a retry uses the shared `fast_retry` / `fast_rate_limit` fixtures in `tests/conftest.py`;
   otherwise each retry costs a second or more against the library defaults.
 - The default test timeout is 60 s (`pytest-timeout`), so a deadlock fails instead of hanging CI. A test may
-  override it; the scale-soak and integration tests do.
+  override it; the scale-soak and integration tests do. `faulthandler_timeout = 50` dumps every stack first.
 - `tests/test_doc_examples.py` parses every fenced Python block in `README.md`, this file, `examples/README.md`
   and `docs/`, resolves `llm_minder` imports and compares overridden hook signatures with the live base classes.
   It does not run the snippets. Opt a block out with `<!-- doc-snippet: skip -->` above the fence.
+  `<!-- doc-snippet: run -->` above a fence also executes the block against `FakeStrategy`
+  (`tests/test_doc_snippets_run.py`).
 - `tests/test_legacy_fixtures.py` checks that artifacts written by earlier releases still read and replay. Each
   release adds one fixture with `scripts/write_legacy_fixtures.py` (see `/release-prep`).
 - `tests/test_stability_page.py` requires every `__all__` name to be classified on `docs/stability.md`;
@@ -126,6 +130,11 @@ Read the named file before changing any of these.
   takes inside `prepare()` (for example `GeminiCachedModel`'s cache lock) is acquired under it. Keep that order
   (lifecycle, then model) and do not call back into the lifecycle from model code. When adding a lock, check
   whether it can be taken while another is held.
+- **The attempt admission hook runs outside every lock.** `GuardrailConfig.admission` is called right after
+  `AbortController.begin_provider_call` returns, with no await before the call starts, and each ticket is settled
+  synchronously and once (`AdmissionSlot`): on the attempt's `finally` before any await, or in
+  `await_with_guardrails` on a pre-start failure. Adding an await before either breaks exactly-once settle under
+  cancellation (`_internal/guardrails.py`, `_internal/item_executor.py`).
 - **Rate-limit state lives on `RateLimitCoordinator`** (`_internal/rate_limit_coordinator.py`).
   `ParallelBatchProcessor._in_cooldown` is a read-only property that delegates to it; do not assign it. Only one
   worker triggers the cooldown for a generation (atomic check-and-set under the coordinator's lock); callers whose
@@ -157,8 +166,15 @@ Read the named file before changing any of these.
 - `test.yml` runs on every push and PR: `test` (Python 3.11 to 3.15; all five legs are required checks),
   `test-macos`, `quality` (ruff, mypy, ty, `make package-check`), `sdk-compat` (each SDK's floor and the latest
   release of every supported major), `scale-smoke`, `docs-build` and `security` (pip-audit on every locked
-  dependency: runtime, provider extras, and the dev and docs groups; plus npm audit). Markdownlint runs
-  only in the hook and `make ci`, not in CI.
+  dependency: runtime, provider extras, and the dev and docs groups; plus npm audit). `quality` also runs
+  `make markdown-lint` after `npm ci`.
+- Every `--cov` run, including the 3.12 coverage leg, enforces `fail_under` in `[tool.coverage.report]`. Raise it
+  when coverage grows; never lower it to pass.
+- Every checkout has a 2-minute step timeout, a low-speed abort and one retry step, and each job's timeout leaves
+  4 minutes for those two attempts on top of its own work. Keep that pattern in new jobs.
+- `crash-sweep.yml` runs the `slow` crash-injection sweep (`tests/test_crash_recovery.py`) on Linux and macOS,
+  Python 3.11 and 3.15: daily, on demand (optional `CRASH_SEED`), and on PRs touching the stores, the processor's
+  publication order or the harness. It is not a required check. A failure prints the seed to reproduce it.
 - `docs.yml` deploys the MkDocs site to GitHub Pages on push to `main`.
 - `publish.yml` is tag-triggered: version check, `make package-check`, PyPI upload. It does not create the GitHub
   release; `/release-tag` does, after PyPI confirms.
@@ -167,29 +183,92 @@ Read the named file before changing any of these.
 
 ## Direct Herdr Reviews
 
-For this repository, Claude implements and Codex reviews. The user authorizes direct
-review requests and replies through Herdr; no manual relay is needed.
+For this repository, Claude implements and Codex reviews. The user authorizes direct review requests and replies
+through Herdr; no manual relay is needed. That covers message delivery only: a review verdict does not authorize a
+commit, push, merge, tag or publication.
 
-- Verify `HERDR_ENV=1` and use `herdr agent list` to check agent identity and repository
-  before sending. The current live names are `abl-implementer` (Claude) and
-  `abl-reviewer` (Codex). Names belong to live occupants; rediscover them after restarts.
-- Claude requests review with `herdr agent prompt abl-reviewer "<review request>"`.
-  Include the base, immutable commit or patch/hash, evidence location, scope, settled
-  decisions, and known limitations. Keep the review target unchanged during review.
-- Codex replies with `herdr agent prompt abl-implementer "<review verdict and findings>"`.
-  Review read-only in an isolated snapshot; leave implementation edits to Claude.
-  Follow the evidence protocol below and identify the exact target in every verdict.
-- Put each review round's files under one directory, `/tmp/abl-review/<PR>-r<round>/`,
-  and delete the whole directory once the verdict is sent. Snapshots, tarballs,
-  environments, logs and test temp dirs can be regenerated, so none of them is kept.
-  Probe scripts and their output can't be: before deleting, put the full probe code (or
-  exact commands to recreate it) and the output that matters in the verdict, or point to
-  a committed regression test that covers it.
-- Send without `--wait` so neither agent blocks waiting for the other's turn. Do not
-  send acknowledgment loops or duplicate prompts. If delivery is uncertain, inspect
-  the target before retrying; never answer an approval dialog on the user's behalf.
-- Review approval does not itself authorize a commit, push, merge, tag, or publication;
-  follow the user's authorization for those actions.
+- Verify `HERDR_ENV=1` and check `herdr agent list` for agent kind and repository before every send. The live
+  names are `abl-implementer` (Claude) and `abl-reviewer` (Codex). Names are cleared when an agent exits; after a
+  restart, restore them with `herdr agent rename <pane> <name>`. If identity is ambiguous, stop and ask.
+- Codex's sandbox reaches Herdr only through `prefix_rule(pattern=["herdr", "agent"], decision="allow")` in
+  `~/.codex/rules/default.rules`. A `herdr agent prompt` reply is typed into the recipient's pane, so it arrives
+  looking like pasted text.
+
+### When review is required
+
+Review is required before pushing unless every changed file (`git diff --name-only <base>..<head>`) is on the
+exempt list below. These paths are always reviewed and take precedence over it: `AGENTS.md` and `CLAUDE.md` at any
+depth, everything under `.claude/` and `.github/`, `.pre-commit-config.yaml`, `pyproject.toml`, `Makefile` and
+`scripts/`. Exempt:
+
+- `docs/**` (including `docs/internal/`), `CHANGELOG.md` and other `*.md` files;
+- `uv.lock`, and Dependabot pull requests with green CI;
+- a whole-tree format commit that contains nothing else.
+
+Decide by the paths, not by whether the change feels behavioral. Public-API, shared-policy (category lists,
+swallow-or-re-raise rules, replay predicates), artifact-schema and security changes also get the API or design
+agreed first. A release gets a review of the range since the last release before `/release-prep`.
+
+Every pull request description has a `Review:` line: either
+`docs/internal/reviews/<branch>_review.md, approved at <head SHA>` or `exempt: <which rule>`. The person merging
+checks it. The handoff file is named for the branch, with `/` replaced by `-`
+(`feat-331-attempt-admission_review.md`), because the first review happens before the push and so before a PR
+number exists.
+
+### Tiers
+
+The implementer declares the tier in the handoff; the reviewer may raise it with a reason.
+
+| Tier | Applies to | Evidence | Rounds |
+| --- | --- | --- | --- |
+| Docs | A reviewed path whose change is prose only: agent instructions, `.claude/` commands and review context | Lint and the doc tests; the handoff states what the text now requires. No regression tests or probes | One, plus one to verify blocking fixes |
+| Small | A local fix that adds, removes or loosens no guard | Regression test failing on the pre-fix code; focused tests; lint and types | One |
+| Standard | New or changed logic, contracts, or the scope of a guard | As Small, plus a probe of each new or changed condition | One, plus one to verify blocking fixes |
+| Critical | Replay and record eligibility, store schemas, checkpoint and data-loss guards, cancellation and lock ordering, public API, security | Probes of every condition in the changed acceptance or refusal logic | Up to three |
+
+A condition probe mutates one conjunct, threshold or budget term in an isolated copy and counts as caught only when
+the intended assertion fails. An import error, a harness failure or removing a whole guard does not count. Exempt
+paths need no review at all; "Review Fixes & Handoffs" below applies to the code tiers.
+
+### When implementing
+
+- Commit the slice locally with normal hooks; that commit is the review target. Do not amend or rebase it during
+  the review; answer findings with new commits.
+- Write the handoff to `docs/internal/reviews/<branch>_review.md` before prompting (that directory is gitignored and
+  local to the main checkout, which Codex also reads). Include base and head SHAs, tier, acceptance criteria,
+  evidence as the tier requires, the policy sweep where one applies,
+  settled decisions from `.claude/review-context.md`, known limitations and out-of-scope items.
+- Prompt only an idle or done reviewer, without `--wait`, with the handoff path, the target and the round:
+  `herdr agent prompt abl-reviewer "<request>"`. Keep the prompt short; the file holds the detail.
+- After sending, poll the handoff file in the background about once a minute until it holds a
+  `## Reviewer verdict, round <n>` heading whose verdict names the exact target, or until 60 minutes pass. An older
+  verdict does not count, and an `idle` or `done` state may predate the request. If the reviewer is blocked or settles
+  without a matching verdict, inspect it with `herdr agent read abl-reviewer`; do not resend. At the time limit, stop
+  and tell the user.
+- Fix blocking findings. Record each non-blocking one with its home: a follow-up commit, an issue number, or
+  deliberately unchanged with the reason.
+
+### When reviewing
+
+- Read-only. Review the exact target in an isolated snapshot under `/tmp/abl-review/<PR>-r<round>/`; never stash,
+  reset or edit the implementer's tree. Leave implementation edits to Claude.
+- Run the same probe on base and target before calling something a regression. Reuse the implementer's evidence
+  and run focused checks; repeat full suites only when evidence is missing, stale or invalidated.
+- Give each finding a stable ID (`R1`, `R2`, ...), severity, blocking or not, location, trigger and evidence. A
+  finding blocks only if it defeats the acceptance criteria or introduces a regression. Separate confirmed defects
+  from hypotheses.
+- Append the round under a `## Reviewer verdict, round <n>` heading, with a verdict naming the exact target, and
+  update the finding ledger. Then send one prompt to
+  `abl-implementer` with the verdict.
+- Delete the round directory once the verdict is sent. Probe code and output that can't be regenerated go into the
+  verdict or a committed regression test first.
+
+### Limits
+
+Three review rounds per pull request, counting the first, unless the user extends them. No acknowledgment messages
+and no duplicate prompts; on uncertain delivery, inspect the peer before retrying. A blocked approval dialog goes
+to the user; one agent never answers another's permission prompt. Stop and tell the user on approval, after the
+third round, at the time limit, on a stalled exchange, or on any decision that needs new authority.
 
 ## Review Fixes & Handoffs
 

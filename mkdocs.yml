@@ -57,6 +57,8 @@ plugins:
             separate_signature: true
             docstring_style: google
             merge_init_into_class: true
+            extensions:
+              - griffe_inherited_docstrings
 
 markdown_extensions:
   - pymdownx.highlight:
@@ -103,6 +105,7 @@ nav:
     - Anthropic: ANTHROPIC_INTEGRATION.md
     - OpenRouter: OPENROUTER_INTEGRATION.md
   - Examples:
+    - All Examples: examples/index.md
     - Basic Usage: examples/basic.md
     - Custom Strategies: examples/custom-strategies.md
     - Advanced Patterns: examples/advanced.md

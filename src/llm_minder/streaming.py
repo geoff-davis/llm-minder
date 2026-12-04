@@ -52,6 +52,7 @@ from .base import (
 )
 from .core import ProcessorConfig
 from .parallel import ParallelBatchProcessor
+from .strategies.errors import ProviderLimit
 
 if TYPE_CHECKING:
     from .base import ProgressCallbackFunc
@@ -320,6 +321,7 @@ async def _process_stream_impl(
     artifact_store: ArtifactStore | None = None,
     resume: ResumePolicy = ResumePolicy.NONE,
     termination_out: list[BatchTermination] | None = None,
+    provider_limits_out: list[tuple[ProviderLimit, ...]] | None = None,
     **processor_kwargs: Any,
 ) -> AsyncGenerator[WorkItemResult[TOutput, Any], None]:
     """Yield each :class:`WorkItemResult` as it completes, in completion order.
@@ -440,6 +442,8 @@ async def _process_stream_impl(
 
     if termination_out is not None:
         termination_out.append(processor.termination)
+    if provider_limits_out is not None:
+        provider_limits_out.append(processor._provider_limits_snapshot())
 
     # Reached only when results() ended normally. Only user strategy cleanup
     # failures are logged rather than raised, so completed results survive.
@@ -520,6 +524,7 @@ async def process_prompts(
     (v0.20.0).
     """
     termination: list[BatchTermination] = []
+    provider_limits: list[tuple[ProviderLimit, ...]] = []
     started = time.monotonic()
     results = [
         result
@@ -532,6 +537,7 @@ async def process_prompts(
             artifact_store=artifact_store,
             resume=resume,
             termination_out=termination,
+            provider_limits_out=provider_limits,
             **processor_kwargs,
         )
     ]
@@ -550,5 +556,6 @@ async def process_prompts(
         results=results,
         termination=termination[0] if termination else BatchTermination(),
         wall_time_seconds=time.monotonic() - started,
+        provider_limits=provider_limits[0] if provider_limits else (),
     )
     return batch.in_input_order() if preserve_order else batch

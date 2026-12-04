@@ -15,8 +15,10 @@ rebound by ``start()`` and admission/classifier ownership lives on the host.
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import logging
+import sys
 import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -52,7 +54,7 @@ from ..strategies import (
     TokenEstimationError,
     TokenEstimatorRequired,
 )
-from ..strategies.errors import _framework_owned_error_info
+from ..strategies.errors import ProviderLimit, _framework_owned_error_info
 from ..token_estimation import TokenEstimate
 from ..token_extractor import TokenUsageObservation
 from .admission import (
@@ -61,11 +63,13 @@ from .admission import (
     QuotaReservation,
     ScopeAdmissionState,
 )
+from .attempt_admission import admission_slot, warn_if_sdk_retries
 from .backoff import apply_jitter, capped_backoff
 from .budget import BudgetTracker
 from .cache_groups import CacheHitTracker
 from .capacity import CapacityLimiter
 from .classifier_resolver import StrategyClassifierResolver
+from .cleanup import CleanupStep, run_cleanup_steps
 from .error_logging import (
     TerminalFailureLogs,
     log_retryable_error,
@@ -84,6 +88,7 @@ from .execution_state import (
 from .guardrails import (
     AbortCause,
     AbortController,
+    AdmissionSlot,
     _OperationTimerExpired,
     await_with_guardrails,
     remaining_seconds,
@@ -403,7 +408,9 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
         observed_generation: int | None = None,
         suggested_wait: float | None = None,
         strategy_type: str | None = None,
+        provider_limits: tuple[ProviderLimit, ...] = (),
     ) -> None:
+        state.cooldown.record_provider_limits(provider_limits)
         prepared = self._current_prepared()
         wait = prepared.runtime_state.current_attempt.wait_for_rate_limit if prepared else True
         await state.cooldown.handle_rate_limit(
@@ -553,6 +560,16 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
         if prepared is not None:
             prepared.runtime_state.current_attempt.exception_usage = (target, observation)
 
+    def _observe_returned_usage(
+        self, raw_result: Any, strategy: LLMCallStrategy[Any]
+    ) -> TokenUsageObservation | None:
+        """Usage from a result the provider returned, or None if it can't be read."""
+        try:
+            _, token_usage, _ = _unpack_strategy_result(raw_result, strategy)
+            return self._token_extractor.observe_result(token_usage)
+        except Exception:
+            return None
+
     def _observe_exception_usage(self, exception: BaseException) -> TokenUsageObservation:
         """Observe once per physical attempt, including compatibility overrides."""
         prepared = self._current_prepared()
@@ -648,6 +665,50 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
         if cause is None or not tracker.stop_now(cause):
             return None
         return cause
+
+    async def _announce_stops(
+        self,
+        *,
+        budget_cause: AbortCause | None = None,
+        cache_cause: AbortCause | None = None,
+        controller: AbortController | None = None,
+        primary_exception: BaseException | None,
+    ) -> None:
+        """Emit the abort events this attempt owes, so a cancellation can't cut one short.
+
+        The stops themselves were recorded synchronously; this only announces
+        them (#384). The emits run in order under the cleanup contract
+        (``run_cleanup_steps``): a first cancellation of this task, including
+        one already propagating (``primary_exception``), waits for them to
+        finish and is then re-raised; a second one abandons them. An emit's own
+        failure is raised afterwards, as an awaited emit's was. With nothing to
+        announce, the common case, this creates no task.
+        """
+        steps: list[CleanupStep] = []
+        tracker = self._budget_tracker
+        if budget_cause is not None and tracker is not None:
+            steps.append(
+                CleanupStep("budget abort event", functools.partial(tracker.announce, budget_cause))
+            )
+        cache_tracker = self._cache_tracker
+        if cache_cause is not None and cache_tracker is not None:
+            steps.append(
+                CleanupStep(
+                    "cache floor abort event",
+                    functools.partial(cache_tracker.announce, cache_cause),
+                )
+            )
+        if controller is not None:
+            # Claimed synchronously, so no other attempt announces it too.
+            pending = controller.take_pending_announcement()
+            if pending is not None:
+                steps.append(CleanupStep("abort event", pending))
+        if not steps:
+            return
+        report = await run_cleanup_steps(
+            steps, name="abort announcement", logger=logger, primary_exception=primary_exception
+        )
+        report.raise_first()
 
     async def _record_quota_admitted(
         self,
@@ -1650,6 +1711,21 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                             # Captured before any await: retries replace the
                             # current attempt on the shared runtime state.
                             budget_try_number = current_try_number(retry_state) or attempt_number
+                            # One admission ticket per physical try (#331); a paused
+                            # start settles it and the next pass asks again.
+                            slot: AdmissionSlot | None = None
+                            returned_result: tuple[Any] | None = None
+                            settle_success = False
+                            controller = self._abort_controller
+                            if controller is not None and controller.admission is not None:
+                                warn_if_sdk_retries(strategy, controller.sdk_retry_warned)
+                                slot = admission_slot(
+                                    work_item,
+                                    strategy,
+                                    attempt=attempt_number,
+                                    try_number=budget_try_number,
+                                    retry_state=retry_state,
+                                )
                             try:
                                 try:
                                     remaining = remaining_seconds(
@@ -1665,26 +1741,32 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                                         # Guardrails join the provider child but may replace
                                         # its error with a deadline/abort/caller cancellation.
                                         # Capture reported usage before that replacement.
-                                        nonlocal interrupted_usage
+                                        # Likewise keep a returned result: the guardrail
+                                        # cleanup can still suspend, and a cancellation
+                                        # there must not lose the call's usage (#380).
+                                        nonlocal interrupted_usage, returned_result
                                         try:
                                             if work_item.messages is not None:
-                                                return await strategy.execute_messages(
+                                                result = await strategy.execute_messages(
                                                     messages_for_attempt(work_item),
                                                     attempt_number,
                                                     timeout,
                                                     retry_state,
                                                 )
-                                            return await strategy.execute(
-                                                work_item.prompt,
-                                                attempt_number,
-                                                timeout,
-                                                retry_state,
-                                            )
+                                            else:
+                                                result = await strategy.execute(
+                                                    work_item.prompt,
+                                                    attempt_number,
+                                                    timeout,
+                                                    retry_state,
+                                                )
                                         except BaseException as provider_failure:
                                             interrupted_usage = self._observe_exception_usage(
                                                 provider_failure
                                             )
                                             raise
+                                        returned_result = (result,)
+                                        return result
 
                                     raw_result = await await_with_guardrails(
                                         execute_observing_failure(),
@@ -1694,6 +1776,7 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                                         operation_timeout=attempt_timeout,
                                         active_provider=True,
                                         on_start=mark_provider_started,
+                                        admission=slot,
                                     )
                                 except ItemDeadlineExceeded:
                                     if item_runtime is not None:
@@ -1701,9 +1784,13 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                                             "framework_total_item_timeout"
                                         )
                                     raise
-                                except (BatchDeadlineExceeded, BatchAbortedError):
-                                    if self._abort_controller is not None:
-                                        await self._abort_controller.announce_call_cap()
+                                except (BatchDeadlineExceeded, BatchAbortedError) as stop:
+                                    # Claims a call-cap stop (no admission slot, so the
+                                    # finally can't) or an admission refusal.
+                                    await self._announce_stops(
+                                        controller=self._abort_controller,
+                                        primary_exception=stop,
+                                    )
                                     raise
                                 except _OperationTimerExpired as timeout_exc:
                                     elapsed = time.time() - llm_start_time
@@ -1742,11 +1829,24 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                             except _AdmissionPaused:
                                 raise
                             except BaseException as provider_error:
-                                usage_observation = (
-                                    interrupted_usage
-                                    if interrupted_usage is not None
-                                    else self._observe_exception_usage(provider_error)
+                                returned_observation = (
+                                    self._observe_returned_usage(returned_result[0], strategy)
+                                    if returned_result is not None and usage_observation is None
+                                    else None
                                 )
+                                if returned_observation is not None:
+                                    # The provider returned but this caller was interrupted
+                                    # afterwards (guardrail cleanup): the call succeeded
+                                    # and its usage was billed. The attempt itself failed,
+                                    # so only the admission settle reports success.
+                                    usage_observation = returned_observation
+                                    settle_success = True
+                                elif usage_observation is None:
+                                    usage_observation = (
+                                        interrupted_usage
+                                        if interrupted_usage is not None
+                                        else self._observe_exception_usage(provider_error)
+                                    )
                                 if item_runtime is not None:
                                     item_runtime.current_attempt.exception_usage = (
                                         provider_error,
@@ -1760,6 +1860,20 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                                 # if pricing raised; the abort is announced last.
                                 budget_cause: AbortCause | None = None
                                 cache_cause: AbortCause | None = None
+                                if slot is not None and controller is not None:
+                                    # Exactly once per admitted ticket, before any
+                                    # await (a no-op if a pre-start path settled it).
+                                    # It never raises: a failing settle stops the run.
+                                    controller.settle_attempt(
+                                        slot,
+                                        (
+                                            usage_observation.usage
+                                            if usage_observation is not None
+                                            and usage_observation.known
+                                            else None
+                                        ),
+                                        provider_succeeded or settle_success,
+                                    )
                                 try:
                                     if reservation.provider_started:
                                         budget_cause = self._record_budget_usage(
@@ -1828,12 +1942,13 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                                                     )
                                                 )
                                     finally:
-                                        tracker = self._budget_tracker
-                                        if budget_cause is not None and tracker is not None:
-                                            await tracker.announce(budget_cause)
-                                        cache_tracker = self._cache_tracker
-                                        if cache_cause is not None and cache_tracker is not None:
-                                            await cache_tracker.announce(cache_cause)
+                                        await self._announce_stops(
+                                            budget_cause=budget_cause,
+                                            cache_cause=cache_cause,
+                                            # A failed settle in this attempt.
+                                            controller=controller if slot is not None else None,
+                                            primary_exception=sys.exc_info()[1],
+                                        )
                     except _AdmissionPaused:
                         # Capacity has been released and the unstarted quota refunded.
                         # Rejoin FIFO at the tail; this is still the same physical try.
@@ -2058,6 +2173,7 @@ class ItemExecutor(Generic[TInput, TOutput, TContext]):
                 observed_generation,
                 error_info.suggested_wait,
                 type(strategy).__name__,
+                error_info.provider_limits,
             )
 
             # Re-raise the original exception to trigger retry logic

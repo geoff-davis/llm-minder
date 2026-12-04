@@ -39,7 +39,7 @@ from ._internal.cleanup import (
 )
 from ._internal.input_validation import validate_strategy
 from .provider_output import ProviderOutputViews
-from .strategies.errors import BatchAdmissionClosedError, LLMMinderError
+from .strategies.errors import BatchAdmissionClosedError, LLMMinderError, ProviderLimit
 
 # Conditional imports for type checking
 if TYPE_CHECKING:
@@ -361,22 +361,43 @@ class WorkItemTiming:
 
     @property
     def admission_wait_seconds(self) -> float:
+        """Seconds waiting for a provider-capacity (concurrency) slot, summed over every try.
+
+        Includes the startup ramp's waits at that gate. RPM/TPM quota waits are separate, in
+        ``quota_wait_seconds``.
+        """
         return sum(attempt.admission_wait_seconds for attempt in self.attempts)
 
     @property
     def execution_seconds(self) -> float:
+        """Seconds in each try's execution phase, summed over every try.
+
+        The phase is the strategy call plus the framework's work after it returns: result
+        unpacking, usage, budget and cache accounting, and RPM/TPM quota reconciliation, including
+        delivery of ``QUOTA_RECONCILED`` to observers, so a slow observer adds to it. In a dry
+        run only ``dry_run()`` is timed. Excludes the capacity and quota admission waits,
+        cooldowns and retry backoff.
+        """
         return sum(attempt.execution_seconds for attempt in self.attempts)
 
     @property
     def startup_ramp_wait_seconds(self) -> float:
+        """Seconds delayed by the startup ramp or by slow start after a cooldown, summed over every
+        try. The startup ramp's part is also counted in ``admission_wait_seconds``."""
         return sum(attempt.startup_ramp_wait_seconds for attempt in self.attempts)
 
     @property
     def provider_seconds(self) -> float:
+        """Seconds inside provider calls timed by the built-in models, summed over every try.
+
+        A try whose strategy does not time its provider call (most custom strategies) counts as 0;
+        each ``AttemptTiming.provider_seconds`` is ``None`` there.
+        """
         return sum(attempt.provider_seconds or 0.0 for attempt in self.attempts)
 
     @property
     def cooldown_wait_seconds(self) -> float:
+        """Seconds paused by a coordinated rate-limit cooldown, summed over every try."""
         return sum(attempt.cooldown_wait_seconds for attempt in self.attempts)
 
     @property
@@ -386,6 +407,7 @@ class WorkItemTiming:
 
     @property
     def retry_backoff_seconds(self) -> float:
+        """Seconds sleeping in retry backoff between tries, summed over every try."""
         return sum(attempt.retry_backoff_seconds for attempt in self.attempts)
 
 
@@ -549,7 +571,12 @@ class BatchTermination:
     """Serializable reason a batch stopped accepting or executing work."""
 
     kind: Literal[
-        "completed", "batch_timeout", "fail_fast", "budget_exceeded", "artifact_error"
+        "completed",
+        "batch_timeout",
+        "fail_fast",
+        "budget_exceeded",
+        "admission_refused",
+        "artifact_error",
     ] = "completed"
     reason: str | None = None
     error_category: str | None = None
@@ -592,6 +619,9 @@ class BatchResult(Generic[TOutput, TContext]):
     # execution surfaces (process_all / process_prompts). None for batches
     # assembled by hand or restored from records created before v0.20.
     wall_time_seconds: float | None = None
+    # Provider-reported rate limits seen during the run, latest per scope (#334).
+    # Provisional; empty for batches assembled by hand or restored from records.
+    provider_limits: tuple[ProviderLimit, ...] = ()
 
     def __post_init__(self) -> None:
         """Calculate summary statistics from results."""
@@ -914,6 +944,7 @@ class BatchResult(Generic[TOutput, TContext]):
             results=ordered,
             termination=self.termination,
             wall_time_seconds=self.wall_time_seconds,
+            provider_limits=self.provider_limits,
         )
 
     def to_dict(self, *, encoder: "ValueEncoder | None" = None) -> dict[str, Any]:
@@ -2160,7 +2191,12 @@ class BatchProcessor(ABC, Generic[TInput, TOutput, TContext]):
             results=results_snapshot,
             termination=self.termination,
             wall_time_seconds=wall_time,
+            provider_limits=self._provider_limits_snapshot(),
         )
+
+    def _provider_limits_snapshot(self) -> tuple[ProviderLimit, ...]:
+        """Provider-reported limits for the result; processors with scopes override."""
+        return ()
 
     @abstractmethod
     async def _worker(self, worker_id: int) -> None:

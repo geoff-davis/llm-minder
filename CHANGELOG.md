@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-03
+
 ### Added
 
+- A read-only store-inspection CLI, `llm-minder` (also `python -m llm_minder`), for JSONL and SQLite
+  artifact stores ([#318]). `inspect` summarizes the manifest, identities, items by newest record, token totals,
+  recorded cost, an optional cost estimate and recorded guardrail stops; `failures` lists items whose newest
+  record failed (`--ids-only` for a rerun list; guardrail stops only when their category is named); `show`
+  prints one item's records with per-attempt timing. Every command reads one snapshot in two passes, so
+  corruption fails before any output, and `--json` prints a versioned document (`"schema_version": 1`).
+  Output, prompts and metadata are shown only on request. Provisional.
 - A native Anthropic provider: `AnthropicModel`, `AnthropicStrategy`,
   `AnthropicErrorClassifier`, `llm("anthropic:<model>")` and the `[anthropic]` extra
   (`anthropic>=1.0.0`; CI tests the floor and the 1.x and 2.x lines). It calls the
@@ -39,6 +48,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   items (string fingerprints are unchanged) and, with `include_prompt=True`, store the
   list as `raw_messages`; the artifact schema version is unchanged. Provisional. See
   [Structured message prompts](docs/structured-prompts.md) ([#315]).
+- An attempt admission hook for hard caps such as a spend limit:
+  `GuardrailConfig(admission=...)` takes an `AttemptAdmission`, an object with
+  synchronous `admit(request)` and `settle(ticket, usage, success)` methods. `admit`
+  runs immediately before each provider attempt, after every other gate and the
+  `max_provider_calls` check, and receives an `AttemptRequest` (item, attempt and try
+  numbers, strategy, `prompt` or `messages`, and a `ModelStrategy`'s effective
+  `generation_config`). `settle` runs exactly once for each admitted attempt,
+  including timeouts, cancellations, aborts and attempts stopped before they reach
+  the provider, with the attempt's token usage or `None`. Raising `AdmissionRefused`
+  (or any exception) from `admit`, or an exception from `settle`, stops the run with
+  `termination.kind == "admission_refused"`; unfinished items end with the new
+  `batch_admission_refused` category, which is never replayed from either artifact
+  store. A refused attempt isn't counted in `provider_calls_started`. With the hook
+  set, built-in models whose SDK client retries on its own get a one-time warning.
+  Processor runs only: `call()`, `call_result()` and `LLMCallPool` reject it. All new
+  names are provisional. See
+  [Attempt admission hook](docs/guardrails.md#attempt-admission-hook), which includes
+  a worked hard spend cap with Anthropic cache pricing ([#331]).
+- `RateLimitConfig(honor_server_retry_delay=True)` uses a provider's retry delay
+  (`Retry-After`, Gemini `retryDelay`) as the cooldown instead of only as a floor, so
+  a "retry in 7 s" pauses workers for about 7.7 s rather than the 300 s default. The
+  cooldown is the delay plus a margin of 0.5 s or 10%, escalated by
+  `backoff_multiplier` on consecutive rate limits and kept between the new
+  `min_cooldown_seconds` (default 1 s) and `max_cooldown_seconds`. Off by default;
+  rate limits without a retry delay are unchanged. `COOLDOWN_STARTED` gains
+  `cooldown_source` (`"server"`, `"strategy"` or `"fallback"`). See
+  [the cooldown trade-off](docs/choosing-your-limits.md#step-1-configure-a-probing-run)
+  ([#335]).
+- Provider-reported rate limits: on a 429, the Gemini, OpenAI-family and Anthropic
+  classifiers record the limits the provider names (Gemini `QuotaFailure`
+  violations; `x-ratelimit-*` and `anthropic-ratelimit-*` headers) as
+  `ErrorInfo.provider_limits`, a tuple of the new `ProviderLimit`
+  (dimension, window, limit, remaining, reset seconds, source, quota id). The
+  latest per scope is available as `BatchResult.provider_limits`,
+  `get_stats()["provider_limits"]` and `LLMCallPool.provider_limits()`, and a new
+  or changed limit is logged once at INFO. Observation only; nothing acts on them.
+  Provisional. See
+  [what the provider tells you](docs/choosing-your-limits.md#what-the-provider-tells-you-about-its-limits)
+  ([#334]).
 
 ### Changed
 
@@ -48,9 +96,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Chat-to-Responses translation as `OpenAIModel`. Native Responses input items and
   roles are kept, but a list with message types the translation rejects now raises
   `ValueError` instead of reaching the API.
+- `examples/example_gateway.py` is now `examples/example_call_pool.py`, named for the `LLMCallPool` it
+  demonstrates ([#347]).
 
+### Fixed
+
+- A provider attempt cancelled while the guardrail was cleaning up its timeout and
+  abort watchers stayed counted as an active provider call. The call is now released
+  before that cleanup awaits anything ([#379]).
+- A cancellation that landed while a guardrail stop (budget, cache hit-rate floor,
+  `max_provider_calls` or admission hook) was emitting `BATCH_ABORTED` cut the emit
+  short, so later observers never received the event. The emit now runs under the
+  cleanup contract: a first cancellation waits for it to finish and is then re-raised,
+  and a second one abandons it ([#384]).
+- `JsonlArtifactStore.close()` left the file descriptor open until garbage collection when
+  the final flush or fsync failed. It now closes the file before reporting the error
+  ([#403]).
+
+### Documentation
+
+- A new [examples index](docs/examples/index.md) lists every script in `examples/`, what it shows, the extra and
+  API key it needs, and which run without a key. A test fails when a script is missing from it ([#347]).
+- The API reference now shows 34 public methods and properties it used to omit. 14 gained docstrings
+  (the `WorkItemTiming` totals, the artifact stores' `lookup`, `append` and `close`, and others); overrides such as
+  the classifiers' `classify` and the strategies' `recommended_error_classifier` now show their base method's
+  docstring through the `griffe-inherited-docstrings` extension. A test fails on a public name with no docstring of
+  its own or inherited ([#346]).
+- Every Python snippet in the README, Getting Started and Testing pages now runs in the test suite, against
+  `FakeStrategy` with no network or API key. A snippet marked `<!-- doc-snippet: run -->` is executed, and a
+  failure names its page and line. Those snippets now import what they use, so each runs when copied on its own
+  ([#320]).
+
+[#318]: https://github.com/geoff-davis/llm-minder/issues/318
+[#320]: https://github.com/geoff-davis/llm-minder/issues/320
 [#314]: https://github.com/geoff-davis/llm-minder/issues/314
 [#315]: https://github.com/geoff-davis/llm-minder/issues/315
+[#331]: https://github.com/geoff-davis/llm-minder/issues/331
+[#334]: https://github.com/geoff-davis/llm-minder/issues/334
+[#335]: https://github.com/geoff-davis/llm-minder/issues/335
+[#346]: https://github.com/geoff-davis/llm-minder/issues/346
+[#347]: https://github.com/geoff-davis/llm-minder/issues/347
+[#379]: https://github.com/geoff-davis/llm-minder/issues/379
+[#384]: https://github.com/geoff-davis/llm-minder/issues/384
+[#403]: https://github.com/geoff-davis/llm-minder/issues/403
 
 ## [1.1.0] - 2026-11-15
 
@@ -3197,7 +3285,8 @@ See **[Migration Guide](docs/archive/MIGRATION_V0_1.md)** for complete upgrade i
 [#122]: https://github.com/geoff-davis/async-batch-llm/issues/122
 [#125]: https://github.com/geoff-davis/async-batch-llm/issues/125
 
-[Unreleased]: https://github.com/geoff-davis/llm-minder/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/geoff-davis/llm-minder/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/geoff-davis/llm-minder/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/geoff-davis/llm-minder/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/geoff-davis/llm-minder/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/geoff-davis/llm-minder/compare/v1.0.0rc2...v1.0.0

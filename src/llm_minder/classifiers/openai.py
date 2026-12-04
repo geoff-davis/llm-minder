@@ -15,6 +15,7 @@ import asyncio
 from ..strategies.errors import (
     ErrorClassifier,
     ErrorInfo,
+    _header_provider_limits,
     _insufficient_quota,
     _insufficient_quota_info,
     _retry_after_seconds,
@@ -195,6 +196,7 @@ class OpenAIErrorClassifier(ErrorClassifier):
                 is_timeout=False,
                 error_category="rate_limit",
                 suggested_wait=_retry_after_seconds(exception),
+                provider_limits=_header_provider_limits(exception, "openai"),
             )
 
         if status_code == 402:

@@ -4,6 +4,7 @@ Test code that uses llm-minder without spending money on API calls.
 
 ## Provider-free FakeStrategy
 
+<!-- doc-snippet: run -->
 ```python
 from llm_minder import process_prompts
 from llm_minder.testing import FakeStrategy
@@ -32,7 +33,10 @@ artifact persistence. `mock_strategy` remains available with its existing behavi
 post-processors — but calls each strategy's `dry_run()` instead of `execute()`,
 returning mock output. Good for validating configuration and wiring end to end.
 
+<!-- doc-snippet: run -->
 ```python
+from llm_minder import ParallelBatchProcessor, ProcessorConfig
+
 config = ProcessorConfig(dry_run=True)  # no API calls made
 
 async with ParallelBatchProcessor(config=config) as processor:
@@ -45,8 +49,18 @@ async with ParallelBatchProcessor(config=config) as processor:
 `MockAgent` simulates an LLM — latency, rate limits, errors, token usage — with
 no network, so it's far faster than real integration tests.
 
+<!-- doc-snippet: run -->
 ```python
+from pydantic import BaseModel
+
+from llm_minder import PydanticAIStrategy
 from llm_minder.testing import MockAgent
+
+
+class Summary(BaseModel):
+    title: str
+    key_points: list[str]
+
 
 mock_agent = MockAgent(
     response_factory=lambda p: Summary(title="Test", key_points=["A", "B"]),
@@ -68,7 +82,10 @@ backpressure, etc.).
 
 Before a 1,000-item run, validate the real pipeline on a handful of items:
 
+<!-- doc-snippet: run -->
 ```python
+from llm_minder import ProcessorConfig, process_prompts
+
 test_items = full_dataset[:5]
 
 config = ProcessorConfig(concurrency=2, attempt_timeout=30.0)

@@ -199,7 +199,11 @@ class ProcessorObserver(ABC):
 - `ITEM_REPLAYED`: `{item_id, submission_index, success, error_type, error_category}`
 - `ITEM_DEADLINE_EXCEEDED`: `{item_id}`
 - `RATE_LIMIT_HIT`: `{item_id, worker_id, quota_scope_id, strategy_type}`
-- `COOLDOWN_STARTED`: `{worker_id, duration, consecutive, quota_scope_id?, strategy_type?}`
+- `COOLDOWN_STARTED`: `{worker_id, duration, consecutive, cooldown_source, quota_scope_id?,
+  strategy_type?}`. `cooldown_source` is `"server"` when the provider's retry delay set the
+  duration (`RateLimitConfig.honor_server_retry_delay`), `"strategy"` when the rate limit
+  strategy did, and `"fallback"` when the strategy failed and `cooldown_seconds` was used. A
+  server delay that only raised the duration as a floor keeps the source of the value it raised.
 - `COOLDOWN_ENDED`: `{duration, error?}`
 
 A key marked `?` may be absent. The keys listed here are the documented payload that
@@ -218,7 +222,9 @@ callback timeouts are logged without failing the item.
 Each finalized item emits exactly one of `ITEM_COMPLETED`, `ITEM_FAILED`, or
 `ITEM_REPLAYED`, after its checkpoint and before any fail-fast `BATCH_ABORTED` event.
 A budget stop is different: the provider attempt that reaches the budget emits
-`BATCH_ABORTED` (`kind="budget_exceeded"`) before that item's own terminal event.
+`BATCH_ABORTED` (`kind="budget_exceeded"`) before that item's own terminal event. So
+does a stop by the [attempt admission hook](../guardrails.md#attempt-admission-hook)
+(`kind="admission_refused"`).
 Middleware-filtered items count as failed; middleware recovery and `after_process`
 changes determine the final event. Fatal checkpoint failures and cancellation before
 finalization produce no terminal item event or processed-stat increment. Early

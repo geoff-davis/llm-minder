@@ -33,7 +33,7 @@ from ._internal.guardrails import (
 from ._internal.input_validation import processor_keyword_hints, suggest_keyword_errors
 from ._internal.item_executor import ItemExecutor, _detach_traceback
 from ._internal.messages import require_messages_support
-from ._internal.rate_limit_coordinator import RateLimitCoordinator
+from ._internal.rate_limit_coordinator import RateLimitCoordinator, ServerDelayPolicy
 from ._internal.strategy_lifecycle import StrategyLifecycle
 from .artifacts import (
     ArtifactError,
@@ -72,7 +72,7 @@ from .strategies import (
     QuotaScopeError,
     RateLimitStrategy,
 )
-from .strategies.errors import ABORT_RESULT_CATEGORIES
+from .strategies.errors import ABORT_RESULT_CATEGORIES, ProviderLimit
 from .token_extractor import TokenExtractor
 
 logger = logging.getLogger(__name__)
@@ -211,6 +211,7 @@ class ParallelBatchProcessor(
         self._abort_controller: AbortController | None = AbortController(
             config.guardrails.abort_mode,
             max_provider_calls=config.guardrails.max_provider_calls,
+            admission=config.guardrails.admission,
             trip_hook=self._trip_abort_now,
             announce=self._announce_abort,
         )
@@ -271,6 +272,7 @@ class ParallelBatchProcessor(
             quota_burst_seconds=config.quota_burst_seconds,
             max_workers=config.max_workers,
             fallback_cooldown_seconds=config.rate_limit.cooldown_seconds,
+            server_delay_policy=ServerDelayPolicy.from_config(config.rate_limit),
         )
         # A private compatibility coordinator serves direct legacy calls made
         # before a strategy exists. Once the first item is admitted, the old
@@ -280,6 +282,7 @@ class ParallelBatchProcessor(
             events=self._events,
             max_cooldown_seconds=config.rate_limit.max_cooldown_seconds,
             fallback_cooldown_seconds=config.rate_limit.cooldown_seconds,
+            server_delay_policy=ServerDelayPolicy.from_config(config.rate_limit),
         )
         self._rate_limit_coord = self._compatibility_rate_limit_coord
         self._compatibility_scope_bound = False
@@ -501,8 +504,9 @@ class ParallelBatchProcessor(
         self._start_guardrail_run()
 
     # Private interface for the streaming helpers (#175). streaming.py drives
-    # the processor through its public streaming methods plus these three and
-    # _close_after_run(), and touches no other private state;
+    # the processor through its public streaming methods plus these three,
+    # _close_after_run() and _provider_limits_snapshot() (#334), and touches no
+    # other private state;
     # tests/test_streaming_interface.py enforces that, so a change to stream
     # ownership or finalization happens here rather than in streaming.py.
 
@@ -572,7 +576,11 @@ class ParallelBatchProcessor(
             stats["provider_calls_started"] = self._abort_controller.provider_calls_started
         if self._cache_tracker is not None:
             stats.update(self._cache_tracker.stats())
+        stats["provider_limits"] = self._admission_registry.provider_limit_stats()
         return stats
+
+    def _provider_limits_snapshot(self) -> tuple[ProviderLimit, ...]:
+        return self._admission_registry.provider_limits()
 
     async def add_work(self, work_item: LLMWorkItem[TInput, TOutput, TContext]) -> None:
         """Queue a work item and register its identity-scoped admission state."""

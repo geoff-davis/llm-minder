@@ -22,10 +22,14 @@ import functools
 import logging
 import math
 import time
-from typing import Any
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..observers import ProcessingEvent
 from ..strategies import RateLimitStrategy
+from ..strategies.errors import ProviderLimit
+from .backoff import capped_backoff
 from .cleanup import (
     CleanupInterruptedError,
     release_successful_task,
@@ -34,7 +38,54 @@ from .cleanup import (
 )
 from .event_dispatcher import EventDispatcher
 
+if TYPE_CHECKING:
+    from ..core.config import RateLimitConfig
+
 logger = logging.getLogger(__name__)
+
+CooldownSource = Literal["server", "strategy", "fallback"]
+
+# Added to a server retry delay before it becomes the cooldown (#335): covers clock
+# skew and providers that round their delay down.
+_SERVER_DELAY_MIN_MARGIN_SECONDS = 0.5
+_SERVER_DELAY_MARGIN_FRACTION = 0.1
+
+
+@dataclass(frozen=True)
+class ServerDelayPolicy:
+    """How a server retry delay sets the cooldown when it is honoured (#335).
+
+    Built from ``RateLimitConfig`` by :meth:`from_config`, which returns ``None`` when
+    ``honor_server_retry_delay`` is off, so the coordinator keeps the server delay as
+    a floor only.
+    """
+
+    min_cooldown_seconds: float
+    backoff_multiplier: float
+
+    @classmethod
+    def from_config(cls, rate_limit: RateLimitConfig) -> ServerDelayPolicy | None:
+        if not rate_limit.honor_server_retry_delay:
+            return None
+        return cls(
+            min_cooldown_seconds=rate_limit.min_cooldown_seconds,
+            backoff_multiplier=rate_limit.backoff_multiplier,
+        )
+
+    def cooldown(self, server_delay: float, consecutive: int, max_cooldown: float) -> float:
+        """The cooldown for ``server_delay`` (already clamped to ``[0, max_cooldown]``).
+
+        The delay plus its margin is escalated by ``backoff_multiplier`` for each
+        consecutive rate limit after the first, so a provider that keeps reporting a
+        short delay while still refusing cannot cause a tight loop, then kept within
+        ``[min_cooldown_seconds, max_cooldown]``; the cap wins over the minimum.
+        """
+        margin = max(_SERVER_DELAY_MIN_MARGIN_SECONDS, server_delay * _SERVER_DELAY_MARGIN_FRACTION)
+        escalated = capped_backoff(
+            server_delay + margin, self.backoff_multiplier, consecutive - 1, max_cooldown
+        )
+        return min(max(escalated, self.min_cooldown_seconds), max_cooldown)
+
 
 # Truncation for error strings included in COOLDOWN_ENDED payloads.
 # Kept in sync with parallel.ERROR_MESSAGE_MAX_LENGTH.
@@ -54,9 +105,22 @@ class RateLimitCoordinator:
         quota_scope_id: int | None = None,
         max_cooldown_seconds: float = 600.0,
         fallback_cooldown_seconds: float = 300.0,
+        *,
+        server_delay_policy: ServerDelayPolicy | None = None,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
+        # Injected for deterministic tests: the wall clock behind COOLDOWN_ENDED
+        # durations and the cooldown sleep. None looks up time.time and
+        # asyncio.sleep at call time, so patching those still takes effect.
+        self._clock = clock
+        self._sleep = sleep
         self._max_cooldown_seconds = max_cooldown_seconds
         self._fallback_cooldown_seconds = fallback_cooldown_seconds
+        # None: a server delay is only a floor on the strategy's cooldown (default).
+        self._server_delay_policy = server_delay_policy
+        # Latest provider-reported limit per (dimension, window, source) (#334).
+        self._provider_limits: dict[tuple[str, str | None, str], ProviderLimit] = {}
         self._strategy = rate_limit_strategy
         self._events = events
         self._quota_scope_id = quota_scope_id
@@ -94,6 +158,9 @@ class RateLimitCoordinator:
 
         self._lock = asyncio.Lock()
 
+    def _now(self) -> float:
+        return self._clock() if self._clock is not None else time.time()
+
     # ── Worker-side hooks ────────────────────────────────────────
 
     async def wait_if_paused(self) -> None:
@@ -128,6 +195,34 @@ class RateLimitCoordinator:
             self._slow_start_active = False
             self._items_since_resume = 0
             return 0.0
+
+    def record_provider_limits(self, limits: tuple[ProviderLimit, ...]) -> None:
+        """Keep the latest provider-reported limit per (dimension, window, source) (#334).
+
+        Logs once when a key is first seen or its ``limit`` changes; ``remaining``
+        and ``reset_seconds`` change on every response and are not logged.
+        """
+        for limit in limits:
+            key = (limit.dimension, limit.window, limit.source)
+            previous = self._provider_limits.get(key)
+            self._provider_limits[key] = limit
+            if previous is None or previous.limit != limit.limit:
+                scope_log = (
+                    f" scope={self._quota_scope_id}" if self._quota_scope_id is not None else ""
+                )
+                logger.info(
+                    "[RATE-LIMIT]Provider %s reports a %s limit%s of %s%s.",
+                    limit.source,
+                    limit.dimension,
+                    f" per {limit.window}" if limit.window is not None else "",
+                    "unknown" if limit.limit is None else f"{limit.limit:g}",
+                    scope_log,
+                )
+
+    @property
+    def provider_limits(self) -> tuple[ProviderLimit, ...]:
+        """The latest provider-reported limits recorded for this scope."""
+        return tuple(self._provider_limits.values())
 
     @property
     def is_paused(self) -> bool:
@@ -168,7 +263,9 @@ class RateLimitCoordinator:
                 ``Retry-After`` header by the error classifier). When provided,
                 it acts as a *floor* on the strategy-computed cooldown — the
                 backoff strategy can wait longer, but never shorter than the
-                server asked. Only the coordinating worker's value is applied.
+                server asked. With a ``server_delay_policy`` it sets the
+                cooldown instead (see :class:`ServerDelayPolicy`). Only the
+                coordinating worker's value is applied.
             strategy_type: Safe class name for scoped diagnostics. Arbitrary
                 quota-scope values are never formatted or logged.
             wait: False reports the limit and pauses peers without waiting here.
@@ -201,7 +298,7 @@ class RateLimitCoordinator:
                 # that caller. Shutdown signals the stop event; external
                 # cancellation of the owned task releases waiting workers
                 # and remains an interruption reported at close.
-                self._cooldown_context = (time.time(), strategy_type)
+                self._cooldown_context = (self._now(), strategy_type)
                 stop = asyncio.Event()
                 task = asyncio.create_task(
                     self._run_cooldown(
@@ -247,7 +344,7 @@ class RateLimitCoordinator:
         finalization itself is never retried here or in the reporting close.
         """
         self._started_cooldown_generation = generation
-        pause_started_at = time.time()
+        pause_started_at = self._now()
         try:
             cooldown_error = await self._wait_cooldown(
                 worker_id, generation, consecutive, suggested_wait, strategy_type, stop
@@ -284,7 +381,10 @@ class RateLimitCoordinator:
         stop: asyncio.Event,
     ) -> Exception | None:
         cooldown_error: Exception | None = None
+        cooldown_source: CooldownSource = "strategy"
 
+        # The strategy is consulted on every rate limit, even when a server delay
+        # will set the cooldown: custom strategies may keep state or log.
         try:
             cooldown = await self._strategy.on_rate_limit(worker_id, consecutive)
             if not math.isfinite(cooldown) or cooldown < 0:
@@ -294,11 +394,7 @@ class RateLimitCoordinator:
         except Exception as exc:
             cooldown_error = exc
             cooldown = self._fallback_cooldown_seconds
-            logger.warning(
-                "[WARN]Rate limit strategy failed to determine cooldown: %s. "
-                "Using the configured fallback cooldown.",
-                exc,
-            )
+            cooldown_source = "fallback"
 
         if suggested_wait is not None:
             suggested_wait = (
@@ -307,9 +403,32 @@ class RateLimitCoordinator:
                 else None
             )
 
-        # Respect a server-suggested wait (e.g. Retry-After) as a floor:
-        # applies to both the strategy result and the configured error fallback.
-        if suggested_wait is not None and suggested_wait > cooldown:
+        policy = self._server_delay_policy
+        if policy is not None and suggested_wait is not None:
+            # honor_server_retry_delay (#335): the server delay sets the cooldown,
+            # replacing both the strategy result and the error fallback.
+            cooldown = policy.cooldown(suggested_wait, consecutive, self._max_cooldown_seconds)
+            cooldown_source = "server"
+            logger.info(
+                "[RATE-LIMIT]Using server retry delay %.1fs: cooldown %.1fs (rate limit #%d).",
+                suggested_wait,
+                cooldown,
+                consecutive,
+            )
+
+        if cooldown_error is not None:
+            logger.warning(
+                "[WARN]Rate limit strategy failed to determine cooldown: %s. %s",
+                cooldown_error,
+                "Using the server retry delay."
+                if cooldown_source == "server"
+                else "Using the configured fallback cooldown.",
+            )
+
+        # Otherwise respect a server-suggested wait (e.g. Retry-After) as a floor:
+        # applies to both the strategy result and the configured error fallback. A
+        # floor raise keeps the source of the value it raised.
+        if cooldown_source != "server" and suggested_wait is not None and suggested_wait > cooldown:
             logger.info(
                 "[RATE-LIMIT]Raising cooldown from %.1fs to server-suggested %.1fs.",
                 cooldown,
@@ -321,6 +440,7 @@ class RateLimitCoordinator:
             "worker_id": worker_id,
             "duration": cooldown,
             "consecutive": consecutive,
+            "cooldown_source": cooldown_source,
         }
         if self._quota_scope_id is not None:
             payload["quota_scope_id"] = self._quota_scope_id
@@ -331,7 +451,7 @@ class RateLimitCoordinator:
         scope_log = f" scope={self._quota_scope_id}" if self._quota_scope_id is not None else ""
         strategy_log = f" strategy={strategy_type}" if strategy_type is not None else ""
 
-        if cooldown_error is not None:
+        if cooldown_source == "fallback":
             logger.warning(
                 "[RATE-LIMIT]Rate limit detected by worker %s (gen %d%s%s). "
                 "Using fallback cooldown after strategy error.",
@@ -364,7 +484,11 @@ class RateLimitCoordinator:
 
         try:
             if cooldown > 0 and not stop.is_set():
-                await sleep_unless_stopped(asyncio.sleep(cooldown), stop, name="cooldown sleep")
+                await sleep_unless_stopped(
+                    (self._sleep if self._sleep is not None else asyncio.sleep)(cooldown),
+                    stop,
+                    name="cooldown sleep",
+                )
         except (asyncio.CancelledError, CleanupInterruptedError):
             raise
         except Exception as exc:
@@ -403,7 +527,7 @@ class RateLimitCoordinator:
             # third party cancelled it, reported by an earlier call): finalize
             # from here. A failure keeps the paused state for a later call.
             context = self._cooldown_context
-            started_at, strategy_type = context if context is not None else (time.time(), None)
+            started_at, strategy_type = context if context is not None else (self._now(), None)
             await self._finalize_cooldown(started_at, None, strategy_type)
         self._cooldown_context = None
 
@@ -414,7 +538,7 @@ class RateLimitCoordinator:
         strategy_type: str | None = None,
     ) -> None:
         """Resume workers and emit COOLDOWN_ENDED."""
-        actual_duration = max(0.0, time.time() - start_time)
+        actual_duration = max(0.0, self._now() - start_time)
 
         async with self._lock:
             self._items_since_resume = 0

@@ -18,35 +18,10 @@ uv pip install llm-minder
 
 ### What each example needs
 
-These run with no API key:
-
-| Example | Extra | API key |
-| --- | --- | --- |
-| `example_callable_application.py` | none | none |
-| `example_cooldown_resume.py` | none | none |
-| `example_prompt_caching.py` | none | none |
-| `example_single_call.py` | `pydantic-ai` (uses `MockAgent`) | none |
-| `example_gateway.py` | `pydantic-ai` (uses `MockAgent`) | none |
-| `example_context_manager.py` | `pydantic-ai` (uses `MockAgent`) | none |
-| `example.py` | `pydantic-ai` | none for the `MockAgent` example; examples 1-3 need `GOOGLE_API_KEY` |
-
-These call a provider:
-
-| Example | Extra | API key |
-| --- | --- | --- |
-| `example_openai.py`, `example_production_resume.py` | `openai` | `OPENAI_API_KEY` |
-| `example_openrouter.py` | `openrouter` | `OPENROUTER_API_KEY` |
-| `example_deepseek.py` | `deepseek` | `DEEPSEEK_API_KEY` |
-| `example_gemini_*.py`, `example_model_escalation.py`, `example_smart_model_escalation.py` | `gemini` | `GOOGLE_API_KEY` |
-| `example_llm_strategies.py` | `gemini`, `pydantic-ai` | `GOOGLE_API_KEY` |
-| `example_embeddings.py` | `openai` and/or `gemini` | `OPENAI_API_KEY` and/or `GOOGLE_API_KEY` |
-| `example_anthropic.py` | none (`pip install anthropic`) | `ANTHROPIC_API_KEY` |
-| `example_langchain.py` | none (see its docstring) | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` |
-| `example_batch_benchmark.py` | `deepseek`, `gemini`, `openai` | see the [benchmark walkthrough](../docs/examples/benchmark-walkthrough.md) |
-
-`GEMINI_API_KEY` works in place of `GOOGLE_API_KEY`. Get a Gemini key from
-<https://aistudio.google.com/apikey>. Most scripts that need a key print a message and exit
-when it isn't set.
+The [examples index](../docs/examples/index.md) lists every script here: what it shows, the extra it needs, and
+whether it needs an API key. These run without one: `example_callable_application.py`,
+`example_cooldown_resume.py`, `example_prompt_caching.py`, `example_single_call.py`, `example_call_pool.py`,
+`example_context_manager.py`, the `MockAgent` part of `example.py`, and `benchmark_worker_overhead.py`.
 
 ### Run Examples
 
@@ -140,47 +115,10 @@ pool, rate-limit coordination, and retries. Each work item carries a
 JSON-encoded *chunk* of texts (embedding APIs accept many inputs per
 request). Runs whichever provider has an SDK + API key available.
 
-### Single calls and a shared pool
+### Everything else
 
-- `example_single_call.py`: `call()` and `call_result()`, one resilient request
-  with retries, cooldowns and token accounting but no queue or workers.
-- `example_gateway.py`: `LLMCallPool`, created once and shared by concurrent
-  request handlers, with one concurrency limit and one coordinated cooldown.
-
-### Built-in providers
-
-- `example_openai.py`: `OpenAIModel` and `OpenAIStrategy` on the Responses API.
-- `example_openrouter.py`: a cross-provider batch through `OpenRouterModel`, and
-  Anthropic prompt caching with `cache_control`.
-- `example_deepseek.py`: `DeepSeekModel`, including its native cache-hit token
-  counts.
-- `example_gemini_direct.py`: `GeminiStrategy` with a higher temperature on each
-  retry.
-
-### Retry and escalation patterns
-
-- `example_smart_model_escalation.py`: escalate to a stronger model only for
-  items that failed validation; rate limits retry on the same model.
-- `example_gemini_smart_retry.py`: on a validation error, tell the model which
-  fields were valid and ask it to fix only the rest.
-- `example_model_escalation.py`: a simpler three-model escalation chain.
-- `example_llm_strategies.py`, `example_anthropic.py`, `example_langchain.py`:
-  custom strategies for clients without built-in support.
-
-### Benchmark and tooling
-
-- `example_batch_benchmark.py`: the GSM8K benchmark behind
-  [`docs/benchmarks.md`](../docs/benchmarks.md): a model bake-off, a wall-time
-  race, and a `--throughput` comparison against hand-written `asyncio.gather`
-  pools. See the [walkthrough](../docs/examples/benchmark-walkthrough.md).
-- `download_gsm8k.py`: one-time download of the GSM8K test split the benchmark
-  reads (no key needed).
-- `generate_benchmark_charts.py`: turns the benchmark's JSON into the charts in
-  `docs/benchmarks.md` (needs the `docs` dependency group, for matplotlib).
-- `peek_outputs.py`: prints full responses from each provider for a few GSM8K
-  problems, to compare verbosity (`DEEPSEEK_API_KEY` and/or `GOOGLE_API_KEY`).
-- `benchmark_worker_overhead.py`: measures the worker loop's per-item overhead
-  against a 5 ms fake call, with no network.
+Single calls and the shared call pool, the built-in providers, retry and escalation patterns, and the benchmark
+with its tooling are described in the [examples index](../docs/examples/index.md).
 
 Each script's module docstring covers its own setup.
 

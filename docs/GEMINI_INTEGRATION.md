@@ -408,6 +408,9 @@ The classifier automatically:
 
 - Detects rate limit errors (429) as retryable and triggers the coordinated
   cooldown (other 4xx client errors fail fast as non-retryable)
+- Records the quota limits a 429's `QuotaFailure` details name as
+  `ErrorInfo.provider_limits` (see
+  [what the provider tells you](choosing-your-limits.md#what-the-provider-tells-you-about-its-limits))
 - Marks server errors (500) as retryable
 - Detects timeout errors
 - Handles validation errors

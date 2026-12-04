@@ -5,8 +5,12 @@ import asyncio
 from ..strategies.errors import (
     ErrorClassifier,
     ErrorInfo,
+    ProviderLimit,
+    ProviderLimitDimension,
+    ProviderLimitWindow,
     _insufficient_quota,
     _insufficient_quota_info,
+    _parse_number,
     _retry_after_seconds,
     http_status,
     matches_any_pattern,
@@ -43,6 +47,64 @@ def _daily_quota_exhausted(exception: Exception) -> bool:
     return bool(violations) and all(
         isinstance(v, dict) and "perday" in str(v.get("quotaId", "")).lower() for v in violations
     )
+
+
+def _quota_dimension(quota_id: str) -> ProviderLimitDimension | None:
+    if "inputtoken" in quota_id:
+        return "input_tokens"
+    if "outputtoken" in quota_id:
+        return "output_tokens"
+    if "token" in quota_id:
+        return "tokens"
+    if "request" in quota_id:
+        return "requests"
+    return None
+
+
+def _quota_window(quota_id: str) -> ProviderLimitWindow | None:
+    if "perday" in quota_id:
+        return "day"
+    if "perminute" in quota_id:
+        return "minute"
+    return None
+
+
+def _quota_provider_limits(exception: Exception) -> tuple[ProviderLimit, ...]:
+    """Provider limits from ``google.rpc.QuotaFailure`` violations (#334).
+
+    The dimension and window come from substrings of the lower-cased ``quotaId``
+    (for example ``GenerateRequestsPerMinutePerProjectPerModel-FreeTier``); the
+    value from ``quotaValue`` when it converts cleanly. Never raises.
+    """
+    try:
+        limits = []
+        for entry in _rpc_details(exception):
+            if not str(entry.get("@type", "")).endswith("/google.rpc.QuotaFailure"):
+                continue
+            violations = entry.get("violations")
+            if not isinstance(violations, list):
+                continue
+            for violation in violations:
+                if not isinstance(violation, dict):
+                    continue
+                quota_id = violation.get("quotaId")
+                if not isinstance(quota_id, str):
+                    continue
+                dimension = _quota_dimension(quota_id.lower())
+                if dimension is None:
+                    continue
+                limits.append(
+                    ProviderLimit(
+                        dimension=dimension,
+                        window=_quota_window(quota_id.lower()),
+                        limit=_parse_number(violation.get("quotaValue")),
+                        source="gemini",
+                        quota_id=quota_id,
+                    )
+                )
+        return tuple(limits)
+    except Exception:
+        return ()
 
 
 def _suggested_wait(exception: Exception) -> float | None:
@@ -166,6 +228,7 @@ class GeminiErrorClassifier(ErrorClassifier):
                 is_timeout=False,
                 error_category="rate_limit",
                 suggested_wait=_suggested_wait(exception),
+                provider_limits=_quota_provider_limits(exception),
             )
 
         if code == 401:
@@ -226,6 +289,7 @@ class GeminiErrorClassifier(ErrorClassifier):
                 is_timeout=False,
                 error_category="rate_limit",
                 suggested_wait=_suggested_wait(exception),
+                provider_limits=_quota_provider_limits(exception),
             )
         if self._matches_any_pattern(error_str, OVERLOAD_PATTERNS):
             return ErrorInfo(

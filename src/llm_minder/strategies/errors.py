@@ -7,7 +7,8 @@ import math
 import re
 import sys
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -475,12 +476,24 @@ class BatchBudgetExceeded(BatchAbortedError):
     """The run's token, cost or provider-call cap stopped an accepted item before completion."""
 
 
+class AdmissionRefused(BatchAbortedError):
+    """An ``AttemptAdmission`` hook refused a provider attempt (provisional, new in 1.2).
+
+    Raise it from ``AttemptAdmission.admit()`` to refuse an attempt; the message
+    becomes the run's termination reason. The run then stops as
+    ``admission_refused``, and the refused item and every accepted item that
+    hadn't finished end with this exception and the category
+    ``batch_admission_refused``.
+    """
+
+
 # Terminal categories of items stopped by a controlled batch abort. The single
 # source for stats, metrics, and artifact audit policy.
 ABORT_RESULT_CATEGORIES = (
     "batch_aborted",
     "batch_deadline_exceeded",
     "batch_budget_exceeded",
+    "batch_admission_refused",
 )
 
 
@@ -510,6 +523,188 @@ class RateLimitRetriesExceeded(LLMMinderError):
         self.rate_limit_retries = rate_limit_retries
 
 
+ProviderLimitDimension = Literal["requests", "tokens", "input_tokens", "output_tokens"]
+ProviderLimitWindow = Literal["minute", "day"]
+_PROVIDER_LIMIT_DIMENSIONS = frozenset({"requests", "tokens", "input_tokens", "output_tokens"})
+_PROVIDER_LIMIT_WINDOWS = frozenset({"minute", "day"})
+_QUOTA_ID_MAX_LENGTH = 200
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProviderLimit:
+    """A rate limit the provider reported on a response (#334). Provisional.
+
+    Attributes:
+        dimension: What the limit counts: ``"requests"``, ``"tokens"``,
+            ``"input_tokens"`` or ``"output_tokens"``.
+        window: ``"minute"`` or ``"day"``; ``None`` when the provider did not say
+            (rate-limit headers carry no window).
+        limit: The quota's value, when reported.
+        remaining: How much of the quota was left, when reported (headers only).
+        reset_seconds: Seconds until the quota resets, measured from when the
+            response was classified, when reported (headers only).
+        source: Which provider format it came from: ``"gemini"``, ``"openai"``
+            or ``"anthropic"``.
+        quota_id: The provider's quota identifier (Gemini ``quotaId``), if any.
+
+    Every number is finite and non-negative; construction raises ``ValueError``
+    otherwise. The built-in classifiers drop a malformed value instead of raising.
+    """
+
+    dimension: ProviderLimitDimension
+    window: ProviderLimitWindow | None
+    limit: float | None = None
+    remaining: float | None = None
+    reset_seconds: float | None = None
+    source: str
+    quota_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.dimension not in _PROVIDER_LIMIT_DIMENSIONS:
+            raise ValueError(f"unknown provider limit dimension: {self.dimension!r}")
+        if self.window is not None and self.window not in _PROVIDER_LIMIT_WINDOWS:
+            raise ValueError(f"unknown provider limit window: {self.window!r}")
+        for name in ("limit", "remaining", "reset_seconds"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{name} must be a number")
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and >= 0")
+            object.__setattr__(self, name, float(value))
+        if not isinstance(self.source, str) or not self.source:
+            raise ValueError("source must be a non-empty string")
+        if self.quota_id is not None:
+            if not isinstance(self.quota_id, str):
+                raise ValueError("quota_id must be a string")
+            object.__setattr__(self, "quota_id", self.quota_id[:_QUOTA_ID_MAX_LENGTH])
+
+    def to_dict(self) -> dict[str, Any]:
+        """A JSON-serializable dict of the fields."""
+        return {
+            "dimension": self.dimension,
+            "window": self.window,
+            "limit": self.limit,
+            "remaining": self.remaining,
+            "reset_seconds": self.reset_seconds,
+            "source": self.source,
+            "quota_id": self.quota_id,
+        }
+
+
+# Longer header or payload strings are treated as malformed rather than parsed.
+_MAX_RAW_LENGTH = 64
+
+
+def _parse_number(raw: Any) -> float | None:
+    """A finite, non-negative float from a header or payload value, or None."""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, str) and len(raw) > _MAX_RAW_LENGTH:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_DURATION_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def _parse_duration(raw: Any) -> float | None:
+    """Seconds from an OpenAI reset value such as ``"6m0s"``, ``"1.5s"``, ``"20ms"`` or ``"7"``."""
+    if not isinstance(raw, str):
+        return _parse_number(raw)
+    if len(raw) > _MAX_RAW_LENGTH:
+        return None
+    text = raw.strip()
+    plain = _parse_number(text)
+    if plain is not None:
+        return plain
+    parts = _DURATION_PART.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        return None
+    total = sum(float(n) * _DURATION_UNITS[u] for n, u in parts)
+    return total if math.isfinite(total) else None
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _parse_reset_timestamp(raw: Any) -> float | None:
+    """Seconds from now until an RFC 3339 timestamp (Anthropic reset headers), or None."""
+    if not isinstance(raw, str) or len(raw) > _MAX_RAW_LENGTH:
+        return None
+    try:
+        moment = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return max(0.0, (moment - _now()).total_seconds())
+
+
+def _response_headers(exception: Exception) -> Any:
+    return _safe_attribute(_safe_attribute(exception, "response"), "headers")
+
+
+def _header(headers: Any, name: str) -> Any:
+    try:
+        return headers.get(name)
+    except Exception:
+        return None
+
+
+_HEADER_LIMIT_SPECS: dict[str, tuple[tuple[str, ProviderLimitDimension], ...]] = {
+    "openai": (
+        ("x-ratelimit-{}-requests", "requests"),
+        ("x-ratelimit-{}-tokens", "tokens"),
+    ),
+    "anthropic": (
+        ("anthropic-ratelimit-requests-{}", "requests"),
+        ("anthropic-ratelimit-tokens-{}", "tokens"),
+        ("anthropic-ratelimit-input-tokens-{}", "input_tokens"),
+        ("anthropic-ratelimit-output-tokens-{}", "output_tokens"),
+    ),
+}
+
+
+def _header_provider_limits(exception: Exception, source: str) -> tuple[ProviderLimit, ...]:
+    """Provider limits from ``x-ratelimit-*`` (OpenAI) or ``anthropic-ratelimit-*`` headers.
+
+    Never raises: a missing, failing or malformed header yields no entry.
+    """
+    try:
+        headers = _response_headers(exception)
+        if not headers:
+            return ()
+        reset_parser = _parse_reset_timestamp if source == "anthropic" else _parse_duration
+        limits = []
+        for pattern, dimension in _HEADER_LIMIT_SPECS[source]:
+            limit = _parse_number(_header(headers, pattern.format("limit")))
+            remaining = _parse_number(_header(headers, pattern.format("remaining")))
+            reset = reset_parser(_header(headers, pattern.format("reset")))
+            if limit is None and remaining is None and reset is None:
+                continue
+            limits.append(
+                ProviderLimit(
+                    dimension=dimension,
+                    window=None,
+                    limit=limit,
+                    remaining=remaining,
+                    reset_seconds=reset,
+                    source=source,
+                )
+            )
+        return tuple(limits)
+    except Exception:
+        return ()
+
+
 @dataclass
 class ErrorInfo:
     """Structured information about an error.
@@ -523,12 +718,18 @@ class ErrorInfo:
         suggested_wait: For rate limits, a server-suggested minimum wait in
             seconds (e.g. parsed from a ``Retry-After`` header). The
             ``RateLimitCoordinator`` honors this as a *floor* on the cooldown:
-            the backoff strategy may wait longer, subject to the configured maximum. ``None``
-            means "no suggestion; use the strategy's value as-is".
+            the backoff strategy may wait longer, subject to the configured maximum. With
+            ``RateLimitConfig.honor_server_retry_delay`` it sets the cooldown instead (plus
+            a margin, escalating on consecutive rate limits). ``None`` means "no
+            suggestion; use the strategy's value as-is".
         hint: Optional human-readable remediation hint for the operator
             (e.g. "top up your prepaid balance" for a 402). Surfaced in the
             logs when the error is non-retryable so a misconfiguration doesn't
             look like a generic API bug. ``None`` means no extra guidance.
+        provider_limits: Rate limits the provider reported on this response
+            (:class:`ProviderLimit`, provisional). Keyword-only; empty when
+            nothing usable was reported. Entries that are not ``ProviderLimit``
+            instances are dropped.
     """
 
     is_retryable: bool
@@ -537,8 +738,12 @@ class ErrorInfo:
     error_category: str
     suggested_wait: float | None = None
     hint: str | None = None
+    provider_limits: tuple[ProviderLimit, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
+        self.provider_limits = tuple(
+            limit for limit in self.provider_limits if isinstance(limit, ProviderLimit)
+        )
         if self.suggested_wait is not None:
             if not math.isfinite(self.suggested_wait):
                 self.suggested_wait = None
@@ -587,6 +792,13 @@ def _framework_owned_error_info(exception: Exception) -> ErrorInfo | None:
             is_rate_limit=False,
             is_timeout=False,
             error_category="batch_budget_exceeded",
+        )
+    if isinstance(exception, AdmissionRefused):
+        return ErrorInfo(
+            is_retryable=False,
+            is_rate_limit=False,
+            is_timeout=False,
+            error_category="batch_admission_refused",
         )
     if isinstance(exception, BatchAbortedError):
         return ErrorInfo(

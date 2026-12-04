@@ -8,6 +8,7 @@ test_artifacts.py and test_sqlite_artifacts.py.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -26,13 +27,23 @@ from llm_minder import (
     ArtifactIOError,
     ArtifactSerializationError,
     JsonlArtifactStore,
+    LLMCallStrategy,
     LLMWorkItem,
     ProcessorConfig,
     ResumePolicy,
     SqliteArtifactStore,
+    TokenUsage,
     WorkItemResult,
     process_prompts,
     process_stream,
+)
+from tests._crash_points import (
+    Action,
+    CancelOwnerTask,
+    in_process_context,
+    install_jsonl_during_close,
+    install_sqlite_close_before_checkpoint,
+    raise_once,
 )
 from tests.test_artifacts import _CountingStrategy, _identity, _records
 
@@ -693,7 +704,7 @@ async def _read(store_type: Any, path: Path, **kwargs: Any) -> Any:
     return await result if inspect.isawaitable(result) else result
 
 
-def _corrupt_newest_schema_version(store_type: Any, path: Path, value: int) -> None:
+def _corrupt_newest_schema_version(store_type: Any, path: Path, value: Any) -> None:
     """Give the newest item record an unsupported schema version (backend-specific)."""
     if store_type is JsonlArtifactStore:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -1176,3 +1187,346 @@ async def test_string_and_messages_items_never_replay_against_each_other(
         resume=ResumePolicy.REUSE_ALL,
     )
     assert len(changed.message_calls) == 1
+
+
+# --- #351: the remaining shared gaps from the #326 audit. ---
+
+
+async def test_nonnull_only_context_fingerprinter_handles_absent_context(
+    tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    """G3: a fingerprinter that only handles non-null context works for ``context=None``."""
+
+    class Tenant:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    def nonnull_only(value: Any) -> str:
+        return f"tenant:{value.name}"  # AttributeError on None
+
+    path = tmp_path / f"nonnull-fingerprinter{suffix}"
+    items = [("absent", "a", None), ("present", "b", Tenant("t1"))]
+    first = await process_prompts(
+        _CountingStrategy(),
+        items,
+        artifact_store=store_type(path, identity=_identity(), context_fingerprinter=nonnull_only),
+    )
+    assert [r.success for r in first.results] == [True, True], first.results
+
+    replay = _CountingStrategy()
+    result = await process_prompts(
+        replay,
+        [("absent", "a", None), ("present", "b", Tenant("t1"))],
+        artifact_store=store_type(path, identity=_identity(), context_fingerprinter=nonnull_only),
+        resume=ResumePolicy.REUSE_SUCCESSES,
+    )
+    assert replay.calls == []
+    assert all(r.replayed_from_artifact for r in result.results)
+
+    # An absent context is stored as no context, not as the fingerprinter's view of None, so it
+    # replays under a store with no custom fingerprinter at all.
+    plain = _CountingStrategy()
+    result = await process_prompts(
+        plain,
+        [("absent", "a")],
+        artifact_store=store_type(path, identity=_identity()),
+        resume=ResumePolicy.REUSE_SUCCESSES,
+    )
+    assert plain.calls == []
+    assert result.results[0].replayed_from_artifact
+
+
+async def test_reopen_does_not_decode_history_before_lookup(
+    tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    """G9: reopening decodes no history; ``lookup`` decodes only the hit."""
+    path = tmp_path / f"lazy-reopen{suffix}"
+    await process_prompts(
+        _CountingStrategy(),
+        [(str(index), f"p{index}") for index in range(30)],
+        artifact_store=store_type(path, identity=_identity()),
+    )
+    decoded: list[Any] = []
+
+    def decoder(value: Any) -> Any:
+        decoded.append(value)
+        return value
+
+    store = store_type(path, identity=_identity(), output_decoder=decoder)
+    try:
+        item = LLMWorkItem(item_id="7", strategy=_CountingStrategy(), prompt="p7")
+        key = await store.prepare_item(item)
+        assert decoded == []
+        replayed = await store.lookup(item, key, ResumePolicy.REUSE_SUCCESSES)
+        assert replayed is not None
+        assert decoded == ["P7"]
+    finally:
+        await store.close()
+
+
+async def test_custom_encoder_decoder_and_context_fingerprinter_round_trip(
+    tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    """G10: a custom encoder, output decoder and context fingerprinter survive replay."""
+
+    class Payload:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    class PayloadStrategy(LLMCallStrategy[Payload]):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(
+            self, prompt: str, attempt: int, timeout: float, state: Any = None
+        ) -> tuple[Payload, TokenUsage, dict[str, Any] | None]:
+            self.calls += 1
+            return Payload(prompt.upper()), {}, None
+
+    def encoder(value: Any) -> Any:
+        return {"value": value.value} if isinstance(value, Payload) else value
+
+    def decoder(value: Any) -> Payload:
+        return Payload(value["value"])
+
+    def fingerprinter(value: Any) -> str:
+        return f"payload:{value.value}"
+
+    def make_store() -> Any:
+        return store_type(
+            path,
+            identity=_identity(),
+            encoder=encoder,
+            output_decoder=decoder,
+            context_fingerprinter=fingerprinter,
+        )
+
+    path = tmp_path / f"custom-codec{suffix}"
+    await process_prompts(
+        PayloadStrategy(), [("id", "p", Payload("context"))], artifact_store=make_store()
+    )
+    replay = PayloadStrategy()
+    current_context = Payload("context")
+    result = await process_prompts(
+        replay,
+        [("id", "p", current_context)],
+        artifact_store=make_store(),
+        resume=ResumePolicy.REUSE_SUCCESSES,
+    )
+    assert replay.calls == 0
+    output = result.results[0].output
+    assert isinstance(output, Payload)
+    assert output.value == "P"
+    assert result.results[0].context is current_context
+
+    # The fingerprinter is part of the key: a different context value does not replay.
+    changed = PayloadStrategy()
+    await process_prompts(
+        changed,
+        [("id", "p", Payload("other"))],
+        artifact_store=make_store(),
+        resume=ResumePolicy.REUSE_SUCCESSES,
+    )
+    assert changed.calls == 1
+
+
+@pytest.mark.parametrize("include_metadata", [True, False])
+async def test_include_metadata_controls_persisted_metadata(
+    tmp_path: Path, store_type: Any, suffix: str, include_metadata: bool
+) -> None:
+    """Row 7: ``include_metadata=False`` stores no result metadata, and replay still works."""
+    path = tmp_path / f"metadata{suffix}"
+    await process_prompts(
+        _CountingStrategy(),
+        [("id", "secret")],
+        artifact_store=store_type(path, identity=_identity(), include_metadata=include_metadata),
+    )
+    expected = {"provider_request_id": "req-secret"} if include_metadata else None
+
+    assert (await _read(store_type, path)).results[0].metadata == expected
+    reader = store_type(path)
+    try:
+        assert [r.metadata async for r in reader.iter_results()] == [expected]
+    finally:
+        await reader.close()
+    # The value never reaches the file (SQLite's close checkpoints the WAL into it).
+    assert (b"req-secret" in path.read_bytes()) is include_metadata
+
+    replay = _CountingStrategy()
+    result = await process_prompts(
+        replay,
+        [("id", "secret")],
+        artifact_store=store_type(path, identity=_identity(), include_metadata=include_metadata),
+        resume=ResumePolicy.REUSE_SUCCESSES,
+    )
+    assert replay.calls == []
+    assert result.results[0].replayed_from_artifact
+    assert result.results[0].metadata == expected
+
+
+async def test_resume_policy_none_lookup_returns_none(
+    tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    """Row 32: ``ResumePolicy.NONE`` never reuses a stored result, but still checkpoints."""
+    path = tmp_path / f"policy-none{suffix}"
+    store, item, key = await _store_with_one_item(store_type, path)
+    try:
+        assert await store.lookup(item, key, ResumePolicy.REUSE_SUCCESSES) is not None
+        assert await store.lookup(item, key, ResumePolicy.NONE) is None
+    finally:
+        await store.close()
+
+    strategy = _CountingStrategy()
+    await process_prompts(
+        strategy,
+        [("id", "p")],
+        artifact_store=store_type(path, identity=_identity()),
+        resume=ResumePolicy.NONE,
+    )
+    assert strategy.calls == ["p"]
+    assert [r.item_id for r in (await _read(store_type, path)).results] == ["id", "id"]
+
+
+# --- #351 PR 2: the per-backend gaps from the #326 audit. ---
+
+
+@pytest.mark.parametrize(
+    ("version", "message"),
+    [
+        pytest.param(0, "Unsupported artifact schema version 0 at", id="zero"),
+        pytest.param(-1, "Unsupported artifact schema version -1 at", id="negative"),
+        pytest.param(2, "Unsupported future artifact schema version 2 at", id="future"),
+        pytest.param(7, "Unsupported future artifact schema version 7 at", id="other-positive"),
+        pytest.param("text", "Unsupported artifact schema version 'text' at", id="text"),
+    ],
+)
+@pytest.mark.parametrize("consumer", ["read", "iter", "lookup-successes", "lookup-all"])
+async def test_invalid_record_schema_version_is_rejected_by_every_consumer(
+    tmp_path: Path, store_type: Any, suffix: str, version: Any, message: str, consumer: str
+) -> None:
+    # G12 (audit row 31). JSONL's boolean case stays in test_artifacts.py (SQLite stores True as
+    # 1), and SQLite's blob and boolean-like text cases stay in test_sqlite_artifacts.py.
+    path = tmp_path / f"row-version-{consumer}{suffix}"
+    await process_prompts(
+        _CountingStrategy(), [("id", "p")], artifact_store=store_type(path, identity=_identity())
+    )
+    _corrupt_newest_schema_version(store_type, path, version)
+
+    with pytest.raises(ArtifactFormatError, match=message):
+        if consumer == "read":
+            await _read(store_type, path)
+        elif consumer == "iter":
+            reader = store_type(path)
+            try:
+                _ = [r async for r in reader.iter_results()]
+            finally:
+                await reader.close()
+        else:
+            policy = (
+                ResumePolicy.REUSE_SUCCESSES
+                if consumer == "lookup-successes"
+                else ResumePolicy.REUSE_ALL
+            )
+            item = LLMWorkItem(item_id="id", strategy=_CountingStrategy(), prompt="p")
+            store = store_type(path, identity=_identity())
+            try:
+                # JSONL validates the whole file in prepare_item; SQLite reads the row in lookup.
+                key = await store.prepare_item(item)
+                await store.lookup(item, key, policy)
+            finally:
+                await store.close()
+
+
+def _install_close_point(monkeypatch: pytest.MonkeyPatch, store: Any, action: Action) -> None:
+    """Run ``action`` inside ``store``'s close cleanup, at the crash harness's close points.
+
+    JSONL: on entry to ``_close_sync``, before the flush and close. SQLite: at
+    ``PRAGMA wal_checkpoint`` inside ``_checkpoint_and_close_sync``. Both run in an executor
+    thread. Call before the store connects: the SQLite point replaces ``sqlite3.connect``.
+    """
+    ctx = in_process_context(store)
+    if isinstance(store, JsonlArtifactStore):
+        install_jsonl_during_close(ctx, action)
+    else:
+        # The installer assigns sqlite3.connect directly; registering the original with
+        # monkeypatch first restores it after the test.
+        monkeypatch.setattr(sqlite3, "connect", sqlite3.connect)
+        install_sqlite_close_before_checkpoint(ctx, action)
+
+
+async def test_close_error_is_raised_once_and_a_later_close_returns_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    # G13, second half (audit row 44).
+    path = tmp_path / f"close-error{suffix}"
+    if store_type is JsonlArtifactStore:
+        store = store_type(path, identity=_identity(), fsync=True)
+    else:
+        store = store_type(path, identity=_identity())
+        failure = sqlite3.OperationalError("injected close failure")
+        _install_close_point(monkeypatch, store, raise_once(failure))
+    item = LLMWorkItem(item_id="id", strategy=_CountingStrategy(), prompt="p")
+    key = await store.prepare_item(item)
+    await store.append(item, key, WorkItemResult(item_id="id", success=True, output="P"))
+    handle = getattr(store, "_handle", None)
+    if handle is not None:
+        # JSONL: fail the real close step's fsync, after append's own fsync. The handle must
+        # still be closed, since close() has already detached it and does not retry (#403).
+        real_fsync = os.fsync
+        fail = raise_once(OSError("injected close failure"))
+
+        def fsync_failing_once(fd: int) -> None:
+            fail()
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", fsync_failing_once)
+    with pytest.raises(ArtifactIOError, match="injected close failure"):
+        await store.close()
+    if handle is not None:
+        assert handle.closed
+    assert await store.close() is None
+    assert await store.close() is None
+    assert [r.item_id for r in (await _read(store_type, path)).results] == ["id"]
+
+
+async def test_cancelled_close_finishes_cleanup_and_a_later_close_completes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store_type: Any, suffix: str
+) -> None:
+    # G16 (audit row 47).
+    path = tmp_path / f"cancelled-close{suffix}"
+    store = store_type(path, identity=_identity())
+    cancel = CancelOwnerTask()
+    _install_close_point(monkeypatch, store, cancel)
+    item = LLMWorkItem(item_id="id", strategy=_CountingStrategy(), prompt="p")
+    key = await store.prepare_item(item)
+    await store.append(item, key, WorkItemResult(item_id="id", success=True, output="P"))
+    handle = getattr(store, "_handle", None)
+
+    async def close_as_owner() -> None:
+        cancel.arm()
+        await store.close()
+
+    owner = asyncio.create_task(close_as_owner())
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        # The cancellation was delivered from inside close cleanup, which is still held there.
+        assert cancel.delivered.is_set()
+        assert cancel.cancel_requested is True
+        later = asyncio.create_task(store.close())
+        done, _ = await asyncio.wait({later}, timeout=0.1)
+        assert not done, "a later close() must wait for the cancelled close's cleanup"
+    finally:
+        cancel.release.set()
+    assert await asyncio.wait_for(later, timeout=5) is None
+    assert await store.close() is None
+
+    if store_type is JsonlArtifactStore:
+        assert handle is not None and handle.closed
+        assert store._handle is None
+    else:
+        assert store._connection is None
+        assert store._executor_shutdown
+        wal = Path(f"{path}-wal")
+        assert not wal.exists() or wal.stat().st_size == 0  # the checkpoint ran
+    assert [r.item_id for r in (await _read(store_type, path)).results] == ["id"]

@@ -39,6 +39,7 @@ pip install 'llm-minder[openai,progress]'
 export OPENAI_API_KEY='...'
 ```
 
+<!-- doc-snippet: run -->
 ```python
 import asyncio
 from llm_minder import llm, process_prompts
@@ -181,6 +182,7 @@ provider's documentation when choosing them.
 
 If your application already has an async client or gateway, wrap one call:
 
+<!-- doc-snippet: run -->
 ```python
 from llm_minder import (
     ArtifactIdentity,
@@ -253,6 +255,7 @@ The complete
 is runnable. With your `strategy` and `prompts` defined, the core configuration
 looks like this:
 
+<!-- doc-snippet: run -->
 ```python
 from pathlib import Path
 
@@ -333,11 +336,15 @@ What to know before relying on it:
   always re-execute.
 - **Privacy.** Raw prompts and contexts are not stored by default. Outputs and
   metadata are, and may contain sensitive application data.
+- **Inspect from the shell.** `llm-minder inspect run.sqlite` summarizes a store, and
+  `llm-minder failures run.sqlite --ids-only` lists what to rerun; both are read-only (see
+  [Inspecting a store from the command line](https://geoff-davis.github.io/llm-minder/results-and-artifacts/#inspecting-a-store-from-the-command-line)).
 - **Large runs.** `process_prompts()` keeps every result in memory. For bounded
   memory, use `process_stream()` with a lazy source and bounded queues. For 100k+
   items, also use the indexed SQLite backend: same records, same replay rules, no
   history decode on reopen. Pass the same `identity`:
 
+  <!-- doc-snippet: run -->
   ```python
   from llm_minder import SqliteArtifactStore
 
@@ -359,6 +366,7 @@ and the [production checklist](https://geoff-davis.github.io/llm-minder/producti
 For providers with both request and token quotas, enable token-aware admission
 explicitly:
 
+<!-- doc-snippet: run -->
 ```python
 from llm_minder import CharacterTokenEstimator, ProcessorConfig
 
@@ -373,6 +381,7 @@ config = ProcessorConfig(
 New in 1.1: check what a configuration resolves to before spending quota, and
 see where a finished run spent its time waiting:
 
+<!-- doc-snippet: run -->
 ```python
 from llm_minder import describe_limits
 
@@ -395,6 +404,7 @@ including usage recovered from failed attempts. Retries hidden inside an
 upstream gateway are counted only if the gateway reports their usage. The
 package has no built-in price table; you supply the rates:
 
+<!-- doc-snippet: run -->
 ```python
 cost = batch.estimated_cost(
     input_per_mtok=current_input_rate,
@@ -415,6 +425,7 @@ unsupported values raise rather than fall back to `repr()`. See the
 
 Use `FakeStrategy` without provider extras or credentials:
 
+<!-- doc-snippet: run -->
 ```python
 from llm_minder import process_prompts
 from llm_minder.testing import FakeStrategy
@@ -438,13 +449,14 @@ Start with these runnable examples:
 - [Existing async application client, bounded streaming, and replay](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_callable_application.py)
 - [Production checkpoints and guardrails](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_production_resume.py)
 - [OpenAI batch processing](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_openai.py)
-- [Single calls and a shared call pool](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_gateway.py)
+- [Single calls and a shared call pool](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_call_pool.py)
 - [Validation-aware model escalation](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_smart_model_escalation.py)
 - [Custom embedding strategies](https://github.com/geoff-davis/llm-minder/blob/main/examples/example_embeddings.py)
 
-The [examples directory](https://github.com/geoff-davis/llm-minder/tree/main/examples)
-also covers Gemini, DeepSeek, OpenRouter, Anthropic, LangChain, caching,
-grounding, and the benchmark.
+The [examples index](https://geoff-davis.github.io/llm-minder/examples/) lists every
+script, with the extras and API keys it needs: Gemini, DeepSeek, OpenRouter,
+Anthropic, LangChain, caching, grounding, the benchmark, and the ones that run
+without a key.
 
 ## Documentation
 

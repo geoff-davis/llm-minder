@@ -9,6 +9,7 @@ or a transactional backend.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -783,6 +784,13 @@ class JsonlArtifactStore:
         prepared_item: Any,
         policy: ResumePolicy,
     ) -> WorkItemResult[Any, Any] | None:
+        """Return the newest compatible result that ``policy`` allows reusing, or None.
+
+        ``ResumePolicy.NONE`` never reuses, ``REUSE_SUCCESSES`` reuses only a success, and
+        ``REUSE_ALL`` reuses any replayable terminal result. A compatible record has the same item
+        ID, item fingerprint (``prepared_item``) and store identity; audit-only successes
+        (``include_output`` off) are never reused.
+        """
         if policy is ResumePolicy.NONE:
             return None
         fingerprint = self._coerce_fingerprint(prepared_item)
@@ -866,6 +874,11 @@ class JsonlArtifactStore:
         prepared_item: Any,
         result: WorkItemResult[Any, Any],
     ) -> None:
+        """Append one newly executed terminal result as a JSONL line.
+
+        The line is flushed before this returns, and fsynced too when the store was created with
+        ``fsync=True``.
+        """
         await self._append_result(work_item, prepared_item, result)
 
     async def _append_serialization_failure(
@@ -1102,6 +1115,10 @@ class JsonlArtifactStore:
                 )
 
     async def close(self) -> None:
+        """Flush (and fsync, when enabled) and close the file; repeated calls are safe.
+
+        If the final flush or fsync fails, the file is still closed and that error is raised.
+        """
         await self._run_lock_owner(self._close_locked())
 
     async def _close_locked(self) -> None:
@@ -1122,9 +1139,16 @@ class JsonlArtifactStore:
             self._raise_detached_io_error()
 
     def _close_sync(self, handle: TextIO) -> None:
-        handle.flush()
-        if self.fsync:
-            os.fsync(handle.fileno())
+        try:
+            handle.flush()
+            if self.fsync:
+                os.fsync(handle.fileno())
+        except BaseException:
+            # close() has already detached the handle and does not retry, so close the
+            # descriptor here (#403). The flush or fsync error is the one reported.
+            with contextlib.suppress(OSError):
+                handle.close()
+            raise
         handle.close()
 
     @classmethod
