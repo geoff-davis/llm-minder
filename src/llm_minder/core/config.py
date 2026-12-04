@@ -228,6 +228,7 @@ class StartupRampConfig:
         self.validate()
 
     def validate(self) -> None:
+        """Validate startup ramp configuration (run on construction); raises ``ValueError``."""
         for name in ("initial_concurrency", "concurrency_step", "max_concurrency"):
             if getattr(self, name) is not None:
                 _validate_number(getattr(self, name), name=name, integer=True)
@@ -317,6 +318,10 @@ class GuardrailConfig:
         self.validate()
 
     def validate(self) -> None:
+        """Validate guardrail configuration (run on construction).
+
+        Raises ``ValueError``, or ``TypeError`` for a value of the wrong type.
+        """
         for name, value in (
             ("total_timeout_per_item", self.total_timeout_per_item),
             ("batch_timeout", self.batch_timeout),

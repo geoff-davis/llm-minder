@@ -266,6 +266,11 @@ class CallableStrategy(LLMCallStrategy[TOutput]):
             await _await_if_needed(self._on_error_callback(exception, attempt, state))
 
     async def request_concurrency(self, concurrency: int) -> bool:
+        """Pass the execution surface's concurrency to the ``request_concurrency`` callback.
+
+        Lets the wrapped client right-size its connection pool. Returns the callback's result as
+        a bool, or False when no callback was given.
+        """
         if self._request_concurrency_callback is None:
             return False
         return bool(await _await_if_needed(self._request_concurrency_callback(concurrency)))

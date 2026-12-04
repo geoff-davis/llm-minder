@@ -57,6 +57,8 @@ plugins:
             separate_signature: true
             docstring_style: google
             merge_init_into_class: true
+            extensions:
+              - griffe_inherited_docstrings
 
 markdown_extensions:
   - pymdownx.highlight:

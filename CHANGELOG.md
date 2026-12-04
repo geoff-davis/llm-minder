@@ -115,6 +115,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A new [examples index](docs/examples/index.md) lists every script in `examples/`, what it shows, the extra and
   API key it needs, and which run without a key. A test fails when a script is missing from it ([#347]).
+- The API reference now shows 34 public methods and properties it used to omit. 14 gained docstrings
+  (the `WorkItemTiming` totals, the artifact stores' `lookup`, `append` and `close`, and others); overrides such as
+  the classifiers' `classify` and the strategies' `recommended_error_classifier` now show their base method's
+  docstring through the `griffe-inherited-docstrings` extension. A test fails on a public name with no docstring of
+  its own or inherited ([#346]).
 
 [#318]: https://github.com/geoff-davis/llm-minder/issues/318
 [#314]: https://github.com/geoff-davis/llm-minder/issues/314
@@ -122,6 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#331]: https://github.com/geoff-davis/llm-minder/issues/331
 [#334]: https://github.com/geoff-davis/llm-minder/issues/334
 [#335]: https://github.com/geoff-davis/llm-minder/issues/335
+[#346]: https://github.com/geoff-davis/llm-minder/issues/346
 [#347]: https://github.com/geoff-davis/llm-minder/issues/347
 [#379]: https://github.com/geoff-davis/llm-minder/issues/379
 [#384]: https://github.com/geoff-davis/llm-minder/issues/384

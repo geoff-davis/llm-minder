@@ -330,6 +330,11 @@ class SqliteArtifactStore:
         prepared_item: Any,
         result: WorkItemResult[Any, Any],
     ) -> None:
+        """Insert one newly executed terminal result, committed before this returns.
+
+        Durability on power loss follows ``durability`` (SQLite ``synchronous=FULL`` or
+        ``NORMAL``).
+        """
         await self._append_result(work_item, prepared_item, result)
 
     async def _append_serialization_failure(
