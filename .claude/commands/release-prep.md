@@ -13,8 +13,6 @@ generation, version bumping, and creating the release PR.
 ### 0. Pre-flight checks
 
 - Run `git fetch origin main` to ensure we have the latest remote state.
-- Check for uncommitted changes. If there are any, stop and tell the user
-  to commit or stash them first (branch switching may lose work).
 - Check that the previous release has legacy fixtures: `tests/fixtures/vX_Y/` exists and `RELEASES` in
   `tests/test_legacy_fixtures.py` lists it. If not, tell the user and offer to add them first, in their own PR:
 
@@ -52,6 +50,12 @@ generation, version bumping, and creating the release PR.
   - If there are **Added**, **Changed**, **Deprecated**, or **Removed** entries → suggest a **minor** bump
   - If there are only **Fixed**, **Documentation**, **Performance**, or **Refactor** entries → suggest a **patch** bump
 - Present the suggested version to the user and ask for confirmation.
+- Check that the range since the last release has been reviewed and approved (AGENTS.md, "When review is
+  required"): `docs/internal/reviews/release-v<version>-range_review.md` holds a reviewer verdict that approves
+  the current `origin/main` SHA. If it is missing, or it approves an older commit, stop and tell the user.
+- Create branch `release/v<version>` from `origin/main` in a new worktree (`git worktree add -b release/v<version>
+  <dir> origin/main`) and make every edit below there. The main checkout may hold another session's uncommitted
+  work, so don't switch its branch or use `git stash` (the stash is shared across worktrees).
 
 ### 3. Update CHANGELOG.md
 
@@ -83,12 +87,25 @@ generation, version bumping, and creating the release PR.
 - Run `make package-check` (build, `twine check --strict`, `check-wheel-contents`). The tag-triggered publish
   workflow runs the same gate, so a failure there would otherwise show up only after tagging.
 
-### 7. Create release branch and PR
+### 7. Commit, get the review, then push and open the PR
 
-- Create branch `release/v<version>` from `origin/main`.
-- Stage `CHANGELOG.md`, `pyproject.toml`, `uv.lock`, `tests/test_release_docs.py`, and `docs/roadmap.md`.
-- Commit with message: `Prepare release v<version>`
-- Push the branch.
-- Create a PR with title `Prepare release v<version>` and body summarizing the changelog entries.
+The release-prep commit changes `pyproject.toml`, which is always reviewed, so it needs its own Codex review
+**before the push**. The range review doesn't cover it: that review approved `origin/main`, not this commit. Follow
+"Direct Herdr Reviews" in AGENTS.md; the steps below add only the release-specific parts.
+
+- Show the user the changes and ask before committing. Then stage `CHANGELOG.md`, `pyproject.toml`, `uv.lock`,
+  `tests/test_release_docs.py`, and `docs/roadmap.md`, and commit with the message `Prepare release v<version>`.
+  Don't push yet.
+- Write the handoff `docs/internal/reviews/release-v<version>_review.md` in the main checkout. Include:
+  - the base (`origin/main`) and the head, as full SHAs pasted from `git rev-parse` output, never typed or
+    extended from a short SHA;
+  - the tier;
+  - the checks run in steps 3 to 6;
+  - a link to the range review.
+- Send the review request to `abl-reviewer` and poll for the verdict as AGENTS.md describes. Answer blocking
+  findings with new commits, not amends.
+- Push only once there is a verdict that approves the exact head SHA, and only with the user's go-ahead.
+- Create a PR with title `Prepare release v<version>`. Its body summarizes the changelog entries and ends with
+  `Review: docs/internal/reviews/release-v<version>_review.md, approved at <head SHA>`.
 - Report the PR URL to the user.
 - Remind the user: after CI passes and the PR is merged, run `/release-tag` to tag and publish.
