@@ -117,6 +117,9 @@ it selects the `integration` tests, which make paid API calls when keys are set.
   duplicates built-in functionality.
 - Before changing a category list, a swallow-or-re-raise rule or a replay predicate, enumerate every member and
   every caller (see "Review Fixes & Handoffs").
+- When a process rule in this file changes (review, authorization, release), update every place that restates the
+  procedure in the same change: grep `.claude/commands/` and `CONTRIBUTING.md`. The review-before-push rule landed
+  on 2026-11-16, but `/release-prep` still pushed first, and the v1.2.0 prep followed the command.
 
 ## Design invariants
 

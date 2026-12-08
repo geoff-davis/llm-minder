@@ -193,9 +193,12 @@ and a manual upload would race or fail on auth.
    guide, issues) resolves. Bump `version` in `pyproject.toml`; run `uv lock`
    so the lockfile picks up the new project version; add a one-line row for the release to
    `docs/roadmap.md`, linking its migration guide if there is one. Run
-   `make package-check` locally (the publish workflow runs it too). Open a
-   "Prepare release vX.Y.Z" PR from a `release/vX.Y.Z` branch and merge it
-   once CI is green.
+   `make package-check` locally (the publish workflow runs it too). Commit on
+   a `release/vX.Y.Z` branch. The commit changes `pyproject.toml`, so it gets
+   a Codex review before the push ("Direct Herdr Reviews" in `AGENTS.md`).
+   The review of the range since the last release, done before this step,
+   doesn't cover it. After approval, push and open a "Prepare release vX.Y.Z"
+   PR whose `Review:` line names the approved SHA. Merge it once CI is green.
 2. **Tag** (the `/release-tag` skill automates this and steps 3–4): from the
    updated `main`, `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag push
    triggers `.github/workflows/publish.yml`, which re-runs the test gate,
@@ -238,7 +241,9 @@ It releases on its own schedule, usually right after an llm-minder release whose
 version range it should follow:
 
 1. In `shim/pyproject.toml`, set `version` and the `llm-minder` requirement in
-   `dependencies` and every extra. Run `make shim-package-check` and open a PR.
+   `dependencies` and every extra. Run `make shim-package-check`. The change
+   isn't on the review-exempt list, so get a Codex review before pushing,
+   then open a PR.
 2. After the merge, tag `shim-vX.Y.Z` and push it. The tag triggers
    `.github/workflows/publish-shim.yml`, which checks the tag against the version,
    runs the shim tests, installs the built wheel against PyPI and publishes it.
