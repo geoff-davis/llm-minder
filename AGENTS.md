@@ -178,6 +178,8 @@ Read the named file before changing any of these.
 - `crash-sweep.yml` runs the `slow` crash-injection sweep (`tests/test_crash_recovery.py`) on Linux and macOS,
   Python 3.11 and 3.15: daily, on demand (optional `CRASH_SEED`), and on PRs touching the stores, the processor's
   publication order or the harness. It is not a required check. A failure prints the seed to reproduce it.
+- `crash-sweep-retry.yml` re-runs a scheduled sweep once, an hour later, when every unsuccessful job was cancelled
+  without ever getting a runner (macOS capacity). It leaves real failures alone: a re-run draws a fresh seed.
 - `docs.yml` deploys the MkDocs site to GitHub Pages on push to `main`.
 - `publish.yml` is tag-triggered: version check, `make package-check`, PyPI upload. It does not create the GitHub
   release; `/release-tag` does, after PyPI confirms.

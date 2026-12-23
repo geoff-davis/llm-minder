@@ -1,0 +1,51 @@
+# Re-run a scheduled Crash Sweep once when GitHub had no runner for some of its jobs. macOS runners
+# run short at times: the job waits 15 minutes, is cancelled without running a step, and the run
+# reports a failure. Only that case is retried. If any job that got a runner failed, the run is left
+# alone, because a re-run draws a fresh seed and could hide a real crash-recovery bug.
+name: Crash Sweep Retry
+
+on:
+  workflow_run:
+    workflows: ["Crash Sweep"]
+    types: [completed]
+
+# `actions: write` is what re-running a workflow needs. Nothing here checks out or runs repository code.
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # The attempt check limits this to one retry per run.
+    if: >-
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+    - name: Check that every unsuccessful job never got a runner
+      id: check
+      run: |
+        starved=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" --jq '
+          [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+          | length > 0 and all((.runner_id // 0) == 0 and (.steps | length) == 0)')
+        echo "starved=$starved" >> "$GITHUB_OUTPUT"
+        echo "Every unsuccessful job was left without a runner: $starved"
+
+    - name: Wait an hour for runner capacity
+      if: steps.check.outputs.starved == 'true'
+      run: sleep 3600
+
+    - name: Re-run the jobs that never started
+      if: steps.check.outputs.starved == 'true'
+      run: |
+        attempt=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .run_attempt)
+        if [ "$attempt" != "1" ]; then
+          echo "Already re-run by hand (attempt $attempt); nothing to do."
+          exit 0
+        fi
+        gh run rerun "$RUN_ID" --failed
